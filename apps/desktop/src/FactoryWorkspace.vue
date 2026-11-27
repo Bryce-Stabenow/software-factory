@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import type { Command, DomainEvent, RepositoryConfiguration, LocalProjectSettings, Plan, Project, Request, Snapshot, Task, WorkspaceDetails } from '../../../packages/contracts/src/index';
+import type { ApplicationSettings, Command, DomainEvent, RepositoryConfiguration, LocalProjectSettings, Plan, Project, Request, Snapshot, Task, WorkspaceDetails } from '../../../packages/contracts/src/index';
 import { findingClassification, taskFailure } from '../../../packages/contracts/src/failures';
-import { command, nativeDesktop, selectRepositoryFolder } from './api';
+import { command, nativeDesktop, selectRepositoryFolder, observeCommands } from './api';
 import ModelSelection from './ModelSelection.vue';
 import ProjectExecutionSettings from './ProjectExecutionSettings.vue';
 import WorkspacePanel from './WorkspacePanel.vue';
@@ -10,12 +10,55 @@ import FinalReviewPanel from './FinalReviewPanel.vue';
 import DiffPanel from './DiffPanel.vue';
 import DeliveryPanel from './DeliveryPanel.vue';
 import OperationalSettings from './OperationalSettings.vue';
+import NotificationSettings from './NotificationSettings.vue';
+import { NotificationController, type CommandObservation, type NotificationState } from './notification-controller';
+import { nativeNotifications } from './notification-adapter';
 import StatusBadge from './StatusBadge.vue';
 import { statusMeta, kindIcon, priorityIcon, issueId, relativeTime } from './presentation';
 import { filterRequests, groupRequests, type RequestGrouping } from './request-view';
 import { parseDiff, reconcileSelectedFile } from './diff-view';
 import { useToast } from '@nuxt/ui/composables';
 
+const notificationState = ref<NotificationState>({ enabled: false, permission: 'unavailable', error: '' });
+const notificationSettingsLoaded = ref(false);
+const notifications = new NotificationController({
+  baseline: async () => (await command<Snapshot>({ type: 'snapshot' })).cursor,
+  events: afterSequence => command<DomainEvent[]>({ type: 'events.list', afterSequence }),
+}, nativeNotifications, state => { notificationState.value = state; });
+let notificationStarting: Promise<void> | null = null;
+let mounted = false;
+async function notificationTick() {
+  if (!mounted) return;
+  if (!notificationSettingsLoaded.value) {
+    if (!notificationStarting) {
+      notificationStarting = (async () => {
+        const settings = await command<ApplicationSettings>({ type: 'settings.get' });
+        if (!mounted) return;
+        notificationSettingsLoaded.value = true;
+        await notifications.setEnabled(settings.desktopNotificationsEnabled);
+      })().finally(() => { notificationStarting = null; });
+    }
+    await notificationStarting;
+  } else await notifications.poll();
+}
+async function saveNotifications(enabled: boolean) {
+  const previous = notificationState.value.enabled;
+  // Disable immediately, including alerts already waiting on OS permission.
+  if (!enabled) await notifications.setEnabled(false);
+  let settings: ApplicationSettings;
+  try { settings = await command<ApplicationSettings>({ type: 'settings.update', settings: { desktopNotificationsEnabled: enabled } }); }
+  catch (error) {
+    await notifications.setEnabled(previous).catch(() => {});
+    throw error;
+  }
+  notificationSettingsLoaded.value = true;
+  // Saving succeeded even if the service disconnects during baselining.
+  await notifications.setEnabled(settings.desktopNotificationsEnabled, enabled).catch(() => {});
+}
+function notificationFocus() {
+  void notifications.recheckPermission();
+  void notificationTick().catch(() => {});
+}
 const data = ref<Snapshot | null>(null);
 const page = ref('Inbox');
 const connected = ref(false);
@@ -254,16 +297,35 @@ function openDiff(source: 'workspace' | 'evidence', file?: string) {
 watch([selectedId, () => selected.value?.version, () => selectedWorkspace.value?.head_sha, () => selectedWorkspace.value?.cleanup_status], () => { workspaceDetails.value = null; void inspectWorkspace(); });
 function eventLabel(event: DomainEvent) { return event.type.replaceAll('.', ' · ').replaceAll('_', ' '); }
 let timer: ReturnType<typeof setInterval>;
+let stopObserving: (() => void) | undefined;
+let refreshing = false;
 onMounted(async () => {
+  mounted = true;
   window.addEventListener('keydown', handleKeydown);
-  try { await refresh(); } catch (cause) { error.value = String(cause); }
+  window.addEventListener('focus', notificationFocus);
+  stopObserving = observeCommands({
+    started: () => notifications.observeCommand(),
+    connection: available => notifications.connection(available),
+    failed: (payload, observation) => { void notifications.commandFailed(payload, observation as CommandObservation).catch(() => {}); },
+  });
+  void notificationTick().catch(() => {});
   timer = setInterval(async () => {
-    if (!data.value || busy.value) return;
+    // Notification consumption continues during workflow commands and on every page.
+    void notificationTick().catch(() => {});
+    if (!data.value || busy.value || refreshing) return;
+    refreshing = true;
     try { const events = await command<DomainEvent[]>({ type: 'events.list', afterSequence: data.value.cursor }); connected.value = true; if (events.length) await refresh(); }
     catch { connected.value = false; }
+    finally { refreshing = false; }
   }, 2000);
+  try { await refresh(); } catch (cause) { error.value = String(cause); }
 });
-onUnmounted(() => { projectDialogSession++; clearInterval(timer); window.removeEventListener('keydown', handleKeydown); });
+onUnmounted(() => {
+  mounted = false; projectDialogSession++; clearInterval(timer);
+  notifications.stop(); stopObserving?.();
+  window.removeEventListener('keydown', handleKeydown);
+  window.removeEventListener('focus', notificationFocus);
+});
 
 watch([page, requestGrouping, () => requests.value.map(request => request.id).join(',')], () => { focusedRow.value = -1; });
 watch(detailTab, async () => { await nextTick(); document.querySelector('.issue-detail-scroll')?.scrollTo({ top: 0 }); });
@@ -277,7 +339,7 @@ const navItems = [
 const pageTitle = computed(() => navItems.find(item => item.page === page.value)?.label ?? page.value);
 const pageIcon = computed(() => navItems.find(item => item.page === page.value)?.icon ?? 'i-lucide-settings-2');
 const detailTabs = [{ label: 'Overview', value: 'overview' }, { label: 'Plan', value: 'plan' }, { label: 'Changes & checks', value: 'changes' }, { label: 'Diff', value: 'diff' }, { label: 'Review', value: 'review' }, { label: 'Activity', value: 'activity' }];
-const settingTabs = [{ label: 'Providers', value: 'providers' }, { label: 'Operations & recovery', value: 'operations' }, { label: 'Appearance', value: 'appearance' }];
+const settingTabs = [{ label: 'Notifications', value: 'notifications' }, { label: 'Providers', value: 'providers' }, { label: 'Operations & recovery', value: 'operations' }, { label: 'Appearance', value: 'appearance' }];
 const projectItems = computed(() => [{ label: 'All projects', value: 'all' }, ...(data.value?.projects.map(project => ({ label: project.name, value: project.id })) ?? [])]);
 const selectedProjectFilter = computed({ get: () => projectFilter.value || 'all', set: value => { projectFilter.value = value === 'all' ? '' : value; } });
 const formProjects = computed(() => data.value?.projects.map(project => ({ label: project.name, value: project.id })) ?? []);
@@ -295,6 +357,7 @@ const commandGroups = computed(() => [
 ]);
 const workspaceMenu = computed(() => [[
   { label: 'Workspace settings', icon: 'i-lucide-settings-2', onSelect: () => { page.value = 'Settings'; } },
+  { label: 'Notifications', icon: 'i-lucide-bell', onSelect: () => { settingsTab.value = 'notifications'; page.value = 'Settings'; } },
   { label: 'Keyboard shortcuts', icon: 'i-lucide-keyboard', onSelect: () => { showShortcuts.value = true; } },
 ]]);
 const requestMenu = (request: Request) => [[
@@ -376,7 +439,7 @@ function handleKeydown(event: KeyboardEvent) {
 
       <div v-else-if="page === 'Projects'" class="projects-page"><div class="page-intro"><div><h2>Connected repositories</h2><p>A local home for each project, with execution boundaries you control.</p></div></div><div v-if="!data?.projects.length" class="view-empty"><span class="empty-icon"><UIcon name="i-lucide-folder-git-2" /></span><h2>Bring your first project</h2><p>Connect an existing Git repository to start capturing requests.</p><UButton icon="i-lucide-plus" @click="error = ''; showProject = true">Connect repository</UButton></div><article v-for="(project, index) in data?.projects" :key="project.id" class="project-surface"><div class="project-card-heading"><span class="project-monogram project-monogram-large" :class="`project-color-${index % 4}`">{{ project.name.slice(0,1).toUpperCase() }}</span><div><h3>{{ project.name }}</h3><p>{{ project.repo_path }}</p></div><UBadge :color="JSON.parse(project.config_json).executionEnabled ? 'success' : 'neutral'" variant="subtle"><UIcon :name="JSON.parse(project.config_json).executionEnabled ? 'i-lucide-shield-check' : 'i-lucide-lock-keyhole'" class="size-3" />{{ JSON.parse(project.config_json).executionEnabled ? 'Execution enabled' : 'Plan only' }}</UBadge></div><div class="project-card-meta"><span><UIcon name="i-lucide-git-branch" />{{ project.default_branch }}</span><span><UIcon name="i-lucide-circle-dot" />{{ data?.tasks.filter(task => task.project_id === project.id).length }} issues</span><span><UIcon name="i-lucide-list-checks" />{{ JSON.parse(project.config_json).validationCommands?.length ?? 0 }} checks configured</span><UButton color="neutral" variant="ghost" size="xs" trailing-icon="i-lucide-arrow-up-right" @click="openProject(project)">View issues</UButton></div><div class="project-settings-action"><span class="field-note">{{ JSON.parse(project.config_json).executionEnabled ? 'Review checks and execution permissions.' : 'Ready for planning. Configure checks to prepare for implementation.' }}</span><UButton color="neutral" variant="outline" size="sm" icon="i-lucide-settings-2" @click="configureProject(project)">Project settings</UButton></div></article></div>
 
-      <div v-else-if="page === 'Settings'" class="settings-page"><div class="page-intro"><div><h2>Workspace settings</h2><p>Providers, appearance, and the health of your local factory.</p></div></div><UTabs v-model="settingsTab" :items="settingTabs" :content="false" variant="link" color="neutral" class="settings-tabs" /><div v-if="settingsTab === 'providers'" class="settings-content"><section class="settings-section"><div class="section-title"><h3>Agent providers</h3><span class="section-caption">Your sign-in stays with the provider CLI</span></div><div class="surface provider-surface"><div class="provider-line"><span class="provider-logo"><UIcon name="i-lucide-sparkles" /></span><div><h4>Codex <UBadge :color="codexHealth?.authenticated ? 'success' : 'neutral'" size="xs" variant="subtle">{{ codexHealth?.authenticated ? 'Connected' : 'Not verified' }}</UBadge></h4><p>{{ codexHealth?.message }}</p><code v-if="codexHealth?.version">{{ codexHealth.version }}</code></div><UButton color="neutral" variant="outline" :loading="busy" @click="act({ type: 'provider.health', provider: 'codex' })">Check connection</UButton></div><div class="provider-line"><span class="provider-logo muted-provider"><UIcon name="i-lucide-flask-conical" /></span><div><h4>Simulation <UBadge size="xs" color="neutral" variant="subtle">Development</UBadge></h4><p>Deterministic plans for testing the workflow. Simulated plans cannot authorize execution.</p></div></div><div class="provider-line"><span class="provider-logo muted-provider"><UIcon name="i-lucide-bot" /></span><div><h4>Claude Code</h4><p>Not enabled in this release.</p></div><UBadge color="neutral" variant="subtle">Unavailable</UBadge></div></div></section><UAlert color="neutral" variant="subtle" icon="i-lucide-shield-check" title="Two human checkpoints" description="Implementation requires approval of the exact plan. Completion requires acceptance of the exact reviewed commit. Repositories stay read-only until you enable trusted execution in Projects." /></div><OperationalSettings v-else-if="settingsTab === 'operations'" @reload="refresh" /><div v-else class="settings-content"><section class="settings-section"><div class="section-title"><h3>Appearance</h3><span class="section-caption">Saved on this device</span></div><div class="appearance-options"><button :class="{ selected: theme === 'dark' }" @click="theme = 'dark'"><span class="appearance-preview dark-preview"><i /><i /><i /></span><span>Dark<UIcon v-if="theme === 'dark'" name="i-lucide-circle-check" /></span></button><button :class="{ selected: theme === 'light' }" @click="theme = 'light'"><span class="appearance-preview light-preview"><i /><i /><i /></span><span>Light<UIcon v-if="theme === 'light'" name="i-lucide-circle-check" /></span></button></div></section><section class="surface keyboard-setting"><UIcon name="i-lucide-keyboard" /><div><h3>Made for your keyboard</h3><p>Move between issues and keep your hands on the keys.</p></div><UButton color="neutral" variant="outline" @click="showShortcuts = true">View shortcuts</UButton></section></div></div>
+      <div v-else-if="page === 'Settings'" class="settings-page"><div class="page-intro"><div><h2>Workspace settings</h2><p>Providers, appearance, and the health of your local factory.</p></div></div><UTabs v-model="settingsTab" :items="settingTabs" :content="false" variant="link" color="neutral" class="settings-tabs" /><div v-if="settingsTab === 'providers'" class="settings-content"><section class="settings-section"><div class="section-title"><h3>Agent providers</h3><span class="section-caption">Your sign-in stays with the provider CLI</span></div><div class="surface provider-surface"><div class="provider-line"><span class="provider-logo"><UIcon name="i-lucide-sparkles" /></span><div><h4>Codex <UBadge :color="codexHealth?.authenticated ? 'success' : 'neutral'" size="xs" variant="subtle">{{ codexHealth?.authenticated ? 'Connected' : 'Not verified' }}</UBadge></h4><p>{{ codexHealth?.message }}</p><code v-if="codexHealth?.version">{{ codexHealth.version }}</code></div><UButton color="neutral" variant="outline" :loading="busy" @click="act({ type: 'provider.health', provider: 'codex' })">Check connection</UButton></div><div class="provider-line"><span class="provider-logo muted-provider"><UIcon name="i-lucide-flask-conical" /></span><div><h4>Simulation <UBadge size="xs" color="neutral" variant="subtle">Development</UBadge></h4><p>Deterministic plans for testing the workflow. Simulated plans cannot authorize execution.</p></div></div><div class="provider-line"><span class="provider-logo muted-provider"><UIcon name="i-lucide-bot" /></span><div><h4>Claude Code</h4><p>Not enabled in this release.</p></div><UBadge color="neutral" variant="subtle">Unavailable</UBadge></div></div></section><UAlert color="neutral" variant="subtle" icon="i-lucide-shield-check" title="Two human checkpoints" description="Implementation requires approval of the exact plan. Completion requires acceptance of the exact reviewed commit. Repositories stay read-only until you enable trusted execution in Projects." /></div><OperationalSettings v-else-if="settingsTab === 'operations'" @reload="refresh" /><NotificationSettings v-else-if="settingsTab === 'notifications'" :state="notificationState" :loaded="notificationSettingsLoaded" :native="nativeDesktop" :save="saveNotifications" /><div v-else class="settings-content"><section class="settings-section"><div class="section-title"><h3>Appearance</h3><span class="section-caption">Saved on this device</span></div><div class="appearance-options"><button :class="{ selected: theme === 'dark' }" @click="theme = 'dark'"><span class="appearance-preview dark-preview"><i /><i /><i /></span><span>Dark<UIcon v-if="theme === 'dark'" name="i-lucide-circle-check" /></span></button><button :class="{ selected: theme === 'light' }" @click="theme = 'light'"><span class="appearance-preview light-preview"><i /><i /><i /></span><span>Light<UIcon v-if="theme === 'light'" name="i-lucide-circle-check" /></span></button></div></section><section class="surface keyboard-setting"><UIcon name="i-lucide-keyboard" /><div><h3>Made for your keyboard</h3><p>Move between issues and keep your hands on the keys.</p></div><UButton color="neutral" variant="outline" @click="showShortcuts = true">View shortcuts</UButton></section></div></div>
     </main>
   </div>
 

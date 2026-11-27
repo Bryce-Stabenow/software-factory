@@ -193,3 +193,22 @@ Native verification used the packaged app with a disposable data directory and P
 - Blank required fields left submission disabled. Separate picker activity, duplicate-launch guards, error handling, and stale-result guards were inspected in source; synthetic OS-dialog errors and dismissal races were not forced.
 
 Browser verification used separate disposable data. The connection form displayed manual path entry and its desktop-picker explanation, with no unusable Choose folder control. Entering the same Git repository path and submitting registered the project successfully. No model calls or real repository tasks were started by these UI checks. The factory app's ordinary project/request data was kept separate.
+
+## Desktop notifications — implementation and verification checklist
+
+Workspace settings → Notifications (also in the workspace menu) stores one opt-in preference in the local application settings database for every connected project. Legacy settings default to off. Limits and notification saves patch independent fields; backups include the preference.
+
+The observer runs independently of selected projects, UI snapshots, and busy workflow commands. It baselines at startup and enablement, drains event pages with its own cursor, consumes silently while disabled, and coalesces related failures until a new run, check, or workflow attempt. Only predefined messages with issue identifiers are sent; task titles, prompts, source, paths, raw logs, and exception text are excluded. Deliberate cancellation is silent. Command failures without events and service-disconnection episodes use the same controller. Permission and native delivery failures remain inline and cannot recursively generate notifications.
+
+OS permission is requested only on explicit enablement and rechecked on focus. The saved preference and OS permission are displayed separately. Browser development explains that the native app is required. Closing the desktop app stops both the service and observer; it must stay running for minimized/unfocused alerts. Focus modes can suppress OS presentation.
+
+Automated coverage in tests/notifications.test.ts uses fake event sources and native APIs for classification, pagination beyond 500 events, duplicate sequences, baseline/snapshot races, serialized polling, disabling during permission checks, subsequent attempts/revisions, permission failures, command correlation, and connection recovery. Settings coverage includes legacy JSON, independent patches, strict boolean validation, restart, and backup/restore.
+
+Native verification still required, with disposable data:
+
+- Resolve the new npm and Cargo notification dependencies using the package managers and provision the locked native crates. This task's supplied tools cannot do dependency preparation; the existing lockfiles have not been fabricated or hand-resolved.
+- Run the configured npm tests, typecheck, and build to completion, then the locked offline Rust/release check. The supplied verification configuration has no Rust command.
+- In the packaged macOS app, grant permission, restart, and confirm preference persistence. Deny permission and confirm accurate inline status; change OS settings and refocus to confirm status refresh.
+- Trigger planner questions, plan/final approvals, blocked work, denied agent permissions, validation/repair errors, and delivery-command failures in an unselected project. Check minimized and unfocused delivery.
+- Confirm cancellation and ordinary progress stay silent, disabling cancels pending alerts, retries and revised reviews alert again, and service disconnect alerts only once until recovery.
+- Verify keyboard switching, saved feedback, and browser fallback. No packaged-app or browser UI exercise has been performed by this implementation session.

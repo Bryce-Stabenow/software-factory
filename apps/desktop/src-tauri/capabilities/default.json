@@ -1,1 +1,1 @@
-{ "$schema": "../gen/schemas/desktop-schema.json", "identifier": "main", "description": "Main local application window", "windows": ["main"], "permissions": ["core:default", "dialog:allow-open"] }
+{ "$schema": "../gen/schemas/desktop-schema.json", "identifier": "main", "description": "Main local application window", "windows": ["main"], "permissions": ["core:default", "dialog:allow-open", "notification:allow-is-permission-granted", "notification:allow-request-permission", "notification:allow-notify"] }
