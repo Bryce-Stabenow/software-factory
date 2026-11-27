@@ -15,7 +15,7 @@ async function saveSettings() {
   saved.value = false;
   const parsed = applicationSettingsSchema.safeParse(settings.value);
   if (!parsed.success) throw new Error('Use whole numbers: 1–32 workers and 1–20 implementation attempts.');
-  settings.value = await command<ApplicationSettings>({ type: 'settings.update', settings: parsed.data });
+  settings.value = await command<ApplicationSettings>({ type: 'settings.update', settings: { workerLimit: parsed.data.workerLimit, maxImplementationAttempts: parsed.data.maxImplementationAttempts } });
   saved.value = true;
   await inspect();
 }

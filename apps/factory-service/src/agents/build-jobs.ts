@@ -376,7 +376,7 @@ Snapshot omitted files: ${snapshot.omitted}. Deleted files appear in the diff. I
         const timedOut = error instanceof CodexError && error.code === 'VALIDATION_TIMEOUT';
         const reason = timedOut ? 'Command exceeded its configured timeout.' : signal.aborted ? 'Verification was interrupted.' : 'Verification could not complete.';
         this.store.db.prepare("UPDATE validation_runs SET status=?,reason=?,finished_at=? WHERE id=? AND status='running'").run(signal.aborted ? 'cancelled' : timedOut ? 'timed_out' : 'failed', reason, new Date().toISOString(), id);
-        this.store.event('validation.completed', task.project_id, task.id, { validationId: id, commitSha: head, status: timedOut ? 'timed_out' : 'failed' });
+        this.store.event('validation.completed', task.project_id, task.id, { validationId: id, commitSha: head, status: signal.aborted ? 'cancelled' : timedOut ? 'timed_out' : 'failed' });
         throw error;
       }
       signal.throwIfAborted(); this.guard(job, status);
