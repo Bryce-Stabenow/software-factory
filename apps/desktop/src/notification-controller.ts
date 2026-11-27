@@ -97,7 +97,9 @@ export class NotificationController {
     this.ready = false;
     return this.serialize(async () => {
       if (generation !== this.generation) return;
-      await this.baseline();
+      // A temporary service outage must not discard an explicit permission request.
+      // Polling retries the baseline before any workflow events can be delivered.
+      try { await this.baseline(); } catch { /* The waiting state is already published. */ }
       if (generation !== this.generation) return;
       this.episodes.clear();
       this.failures.clear();
@@ -116,10 +118,17 @@ export class NotificationController {
   }
   private async baseline() {
     try {
-      this.cursor = await this.source.baseline();
+      const cursor = await this.source.baseline();
+      if (this.stopped) return;
+      this.cursor = cursor;
       this.ready = true;
       this.connection(true);
+      if (this.state.error === 'Notifications are waiting for the factory service.') {
+        this.state.error = '';
+        this.publish();
+      }
     } catch {
+      if (this.stopped) return;
       this.connection(false);
       this.state.error = 'Notifications are waiting for the factory service.';
       this.publish();

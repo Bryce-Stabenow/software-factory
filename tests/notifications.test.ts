@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { Command, DomainEvent } from '../packages/contracts/src/index.js';
 import { classifyNotification, NotificationController, type NotificationAdapter, type NotificationPermission } from '../apps/desktop/src/notification-controller.js';
 
+import { notificationPermission } from '../apps/desktop/src/notification-adapter.js';
+
 function event(sequence: number, type: string, payload: Record<string, unknown> = {}, task = '12345678-1234-1234-1234-123456789012'): DomainEvent {
   return { sequence, type, task_id: task, project_id: 'project', payload_json: JSON.stringify(payload), created_at: '2026-01-01T00:00:00Z' };
 }
@@ -181,4 +183,32 @@ test('browser permission is unavailable and unmount cancels pending work', async
   h.events.push(event(2, 'plan.proposed', { to: 'PLAN_REVIEW' }));
   const poll = h.controller.poll(); await entered.promise;
   h.controller.stop(); pending.resolve('granted'); await poll; assert.equal(h.sent.length, 0);
+});
+
+test('native permission values are normalized for the settings UI', () => {
+  for (const value of [true, 'granted']) assert.equal(notificationPermission(value), 'granted');
+  for (const value of [false, 'denied']) assert.equal(notificationPermission(value), 'denied');
+  for (const value of [null, 'default', 'prompt', 'prompt-with-rationale']) assert.equal(notificationPermission(value), 'prompt');
+  assert.equal(notificationPermission('unexpected'), 'unavailable');
+});
+
+test('enablement requests permission through a baseline outage and resumes with new events only', async () => {
+  const h = harness();
+  const baseline = h.source.baseline;
+  h.source.baseline = async () => { throw new Error('service unavailable'); };
+  h.permission('prompt');
+  await h.controller.setEnabled(true, true);
+  assert.equal(h.requests(), 1);
+  assert.match(h.controller.state.error, /waiting for the factory service/);
+  h.events.push(event(1, 'plan.proposed', { to: 'PLAN_REVIEW' }));
+  await assert.rejects(h.controller.poll());
+  h.source.baseline = baseline;
+  h.permission('granted');
+  await h.controller.poll();
+  assert.equal(h.controller.state.error, '');
+  assert.equal(h.sent.length, 0);
+  h.events.push(event(2, 'final_review.ready', { to: 'FINAL_REVIEW' }));
+  await h.controller.poll();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.requests(), 1);
 });
