@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Command, DomainEvent } from '../packages/contracts/src/index.js';
 import { classifyNotification, NotificationController, type NotificationAdapter, type NotificationPermission } from '../apps/desktop/src/notification-controller.js';
 
-import { notificationPermission } from '../apps/desktop/src/notification-adapter.js';
+import { createNativeNotifications, notificationPermission } from '../apps/desktop/src/notification-adapter.js';
 
 function event(sequence: number, type: string, payload: Record<string, unknown> = {}, task = '12345678-1234-1234-1234-123456789012'): DomainEvent {
   return { sequence, type, task_id: task, project_id: 'project', payload_json: JSON.stringify(payload), created_at: '2026-01-01T00:00:00Z' };
@@ -187,8 +187,9 @@ test('browser permission is unavailable and unmount cancels pending work', async
 
 test('native permission values are normalized for the settings UI', () => {
   for (const value of [true, 'granted']) assert.equal(notificationPermission(value), 'granted');
-  for (const value of [false, 'denied']) assert.equal(notificationPermission(value), 'denied');
-  for (const value of [null, 'default', 'prompt', 'prompt-with-rationale']) assert.equal(notificationPermission(value), 'prompt');
+  assert.equal(notificationPermission('denied'), 'denied');
+  assert.equal(notificationPermission(false, true), 'denied');
+  for (const value of [false, null, 'default', 'prompt', 'prompt-with-rationale']) assert.equal(notificationPermission(value), 'prompt');
   assert.equal(notificationPermission('unexpected'), 'unavailable');
 });
 
@@ -211,4 +212,80 @@ test('enablement requests permission through a baseline outage and resumes with 
   await h.controller.poll();
   assert.equal(h.sent.length, 1);
   assert.equal(h.requests(), 1);
+});
+
+test('fresh native permission stays prompt until enablement, and denial survives restart', async () => {
+  let authorizationKnown = false, requests = 0, granted = false;
+  const api = {
+    isNative: () => true,
+    invoke: async (command: string) => {
+      if (command.endsWith('|request_permission')) { requests++; return 'denied'; }
+      return granted;
+    },
+    readAuthorizationKnown: () => authorizationKnown,
+    writeAuthorizationKnown: () => { authorizationKnown = true; },
+  };
+  const adapter = createNativeNotifications(api);
+  const controller = new NotificationController({ baseline: async () => 0, events: async () => [] }, adapter);
+  await controller.setEnabled(false);
+  assert.equal(controller.state.permission, 'prompt');
+  assert.equal(authorizationKnown, false);
+  assert.equal(requests, 0);
+  await controller.setEnabled(true, true);
+  assert.equal(controller.state.permission, 'denied');
+  assert.equal(requests, 1);
+  assert.equal(authorizationKnown, true);
+  const restarted = createNativeNotifications(api);
+  assert.equal(await restarted.permission(), 'denied');
+  granted = true;
+  assert.equal(await restarted.permission(), 'granted');
+  granted = false;
+  assert.equal(await restarted.permission(), 'denied');
+});
+
+test('native permission records existing grants and does not record failed requests as denials', async () => {
+  let authorizationKnown = false, result: unknown = false, fail = true;
+  const api = {
+    isNative: () => true,
+    invoke: async (command: string) => {
+      if (command.endsWith('|request_permission') && fail) throw new Error('native failure');
+      return result;
+    },
+    readAuthorizationKnown: () => authorizationKnown,
+    writeAuthorizationKnown: () => { authorizationKnown = true; },
+  };
+  const adapter = createNativeNotifications(api);
+  await assert.rejects(adapter.requestPermission());
+  assert.equal(await adapter.permission(), 'prompt');
+  assert.equal(authorizationKnown, false);
+  fail = false; result = 'default';
+  assert.equal(await adapter.requestPermission(), 'prompt');
+  assert.equal(authorizationKnown, false);
+  result = true;
+  assert.equal(await adapter.permission(), 'granted');
+  assert.equal(authorizationKnown, true);
+  result = false;
+  assert.equal(await createNativeNotifications(api).permission(), 'denied');
+});
+
+test('native adapter tolerates unavailable storage and browser calls never invoke native APIs', async () => {
+  let result: unknown = false, calls = 0;
+  const api = {
+    isNative: () => true,
+    invoke: async () => { calls++; return result; },
+    readAuthorizationKnown: (): boolean => { throw new Error('storage unavailable'); },
+    writeAuthorizationKnown: () => { throw new Error('storage unavailable'); },
+  };
+  const adapter = createNativeNotifications(api);
+  assert.equal(await adapter.permission(), 'prompt');
+  assert.equal(await adapter.requestPermission(), 'denied');
+  assert.equal(await adapter.permission(), 'denied');
+  result = true;
+  assert.equal(await adapter.permission(), 'granted');
+  const before = calls;
+  const browser = createNativeNotifications({ ...api, isNative: () => false });
+  assert.equal(await browser.permission(), 'unavailable');
+  assert.equal(await browser.requestPermission(), 'unavailable');
+  await assert.rejects(browser.send('Test'));
+  assert.equal(calls, before);
 });
