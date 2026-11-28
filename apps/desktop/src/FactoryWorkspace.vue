@@ -4,7 +4,8 @@ import type { ApplicationSettings, Command, DomainEvent, RepositoryConfiguration
 import { findingClassification, taskFailure } from '../../../packages/contracts/src/failures';
 import { command, nativeDesktop, selectRepositoryFolder, observeCommands } from './api';
 import ProviderUsage from './ProviderUsage.vue';
-import { usageNeedsRefresh } from './provider-usage';
+import ProviderUsageIndicator from './ProviderUsageIndicator.vue';
+import { createUsageRefreshScheduler } from './provider-usage';
 import ModelSelection from './ModelSelection.vue';
 import ProjectExecutionSettings from './ProjectExecutionSettings.vue';
 import WorkspacePanel from './WorkspacePanel.vue';
@@ -125,6 +126,7 @@ const codexHealth = computed(() => data.value?.providers.find(provider => provid
 const providerLoading = ref(false), providerRefreshError = ref('');
 async function refreshProvider() {
   if (providerLoading.value) return;
+  usageRefresh.attempted();
   providerLoading.value = true; providerRefreshError.value = '';
   try {
     const health = await command<ProviderHealth>({ type: 'provider.health', provider: 'codex' });
@@ -132,11 +134,21 @@ async function refreshProvider() {
   } catch {
     // Hide any previously cached allowance if the bridge itself failed.
     providerRefreshError.value = 'Usage refresh failed. Check the service connection and try again.';
-  } finally { providerLoading.value = false; }
+  } finally { providerLoading.value = false; usageRefresh.attempted(); }
 }
-watch([page, settingsTab, () => !!data.value], () => {
-  if (page.value === 'Settings' && settingsTab.value === 'providers' && data.value && usageNeedsRefresh(codexHealth.value?.usage)) void refreshProvider();
+const usageRefresh = createUsageRefreshScheduler({
+  state: () => ({ connected: connected.value && !!data.value, visible: document.visibilityState === 'visible', usage: codexHealth.value?.usage }),
+  refresh: refreshProvider,
+  subscribe: wake => {
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  },
 });
+watch([connected, () => !!data.value], () => { void usageRefresh.check(); });
 const acceptedOverride = computed(() => {
   if (!['ACCEPTED', 'MERGED'].includes(selected.value?.status ?? '')) return;
   const decision = data.value?.approvals.filter(approval => approval.task_id === selectedId.value && ['accept', 'accept_override'].includes(approval.action)).at(-1);
@@ -331,6 +343,7 @@ let polling = false;
 let stopObserving: (() => void) | undefined;
 onMounted(async () => {
   mounted = true;
+  usageRefresh.start();
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('focus', notificationFocus);
   stopObserving = observeCommands({
@@ -351,6 +364,7 @@ onMounted(async () => {
   try { await refresh(); } catch (cause) { error.value = String(cause); }
 });
 onUnmounted(() => {
+  usageRefresh.stop();
   mounted = false; projectDialogSession++; clearInterval(timer);
   notifications.stop(); stopObserving?.();
   window.removeEventListener('keydown', handleKeydown);
@@ -437,7 +451,7 @@ function handleKeydown(event: KeyboardEvent) {
     </aside>
 
     <main class="workspace-main">
-      <header class="workspace-topbar"><div class="page-breadcrumb"><UIcon :name="pageIcon" /><h1>{{ pageTitle }}</h1><span v-if="page === 'Inbox' || page === 'Board'" class="header-count">{{ page === 'Inbox' ? outstandingRequests + ' outstanding' : tasks.length }}</span><UIcon name="i-lucide-chevron-right" class="breadcrumb-chevron" /><span>{{ projectFilter && ['Inbox','Board'].includes(page) ? projectName(projectFilter) : 'Workspace' }}</span></div><div class="header-actions"><DependencyApprovalPrompt :requests="data?.dependencyRequests ?? []" :tasks="data?.tasks ?? []" :busy="busy" :error="error" @decide="(request, action, feedback) => act({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action, feedback })" /><UButton v-if="running.length" icon="i-lucide-square" color="error" variant="soft" size="xs" :disabled="busy" @click="act({ type: 'agents.stopAll', reason: 'Emergency stop requested by the local user.' })">Stop all</UButton><UTooltip text="Command menu" :kbds="['meta','K']"><UButton icon="i-lucide-command" color="neutral" variant="ghost" aria-label="Open command menu" @click="showCommand = true" /></UTooltip><UButton v-if="page === 'Projects'" icon="i-lucide-plus" size="sm" @click="error = ''; showProject = true">Connect repository</UButton><UTooltip v-else-if="page !== 'Settings'" text="New request" :kbds="['C']"><UButton class="new-request-button" icon="i-lucide-square-pen" color="neutral" variant="outline" aria-label="New request" @click="openNewRequest" /></UTooltip></div></header>
+      <header class="workspace-topbar"><div class="page-breadcrumb"><UIcon :name="pageIcon" /><h1>{{ pageTitle }}</h1><span v-if="page === 'Inbox' || page === 'Board'" class="header-count">{{ page === 'Inbox' ? outstandingRequests + ' outstanding' : tasks.length }}</span><UIcon name="i-lucide-chevron-right" class="breadcrumb-chevron" /><span>{{ projectFilter && ['Inbox','Board'].includes(page) ? projectName(projectFilter) : 'Workspace' }}</span></div><div class="header-actions"><DependencyApprovalPrompt :requests="data?.dependencyRequests ?? []" :tasks="data?.tasks ?? []" :busy="busy" :error="error" @decide="(request, action, feedback) => act({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action, feedback })" /><UButton v-if="running.length" icon="i-lucide-square" color="error" variant="soft" size="xs" :disabled="busy" @click="act({ type: 'agents.stopAll', reason: 'Emergency stop requested by the local user.' })">Stop all</UButton><ProviderUsageIndicator :health="codexHealth" :connected="connected" :loading="providerLoading" :refresh-error="providerRefreshError" /><UTooltip text="Command menu" :kbds="['meta','K']"><UButton icon="i-lucide-command" color="neutral" variant="ghost" aria-label="Open command menu" @click="showCommand = true" /></UTooltip><UButton v-if="page === 'Projects'" icon="i-lucide-plus" size="sm" @click="error = ''; showProject = true">Connect repository</UButton><UTooltip v-else-if="page !== 'Settings'" text="New request" :kbds="['C']"><UButton class="new-request-button" icon="i-lucide-square-pen" color="neutral" variant="outline" aria-label="New request" @click="openNewRequest" /></UTooltip></div></header>
       <div v-if="error && !showCreate && !showProject && !projectSetupOpen && !taskOpen" class="global-error"><UAlert color="error" variant="soft" icon="i-lucide-circle-alert" :description="error" :close="{ onClick: () => { error = ''; } }" /></div>
       <div v-if="!connected && data" class="connection-banner"><UIcon name="i-lucide-wifi-off" /><span>The service connection was interrupted. Your last saved state is still visible.</span><UButton size="xs" color="neutral" variant="outline" @click="act({ type: 'snapshot' })">Reconnect</UButton></div>
 
@@ -495,7 +509,7 @@ function handleKeydown(event: KeyboardEvent) {
   <UModal v-model:open="showShortcuts" title="Keyboard shortcuts" description="A faster way to move through your workspace." :ui="{ content: 'shortcuts-dialog', header: 'dialog-header', body: 'dialog-body' }"><template #body><div class="shortcut-row"><span>Command menu</span><span><UKbd value="meta" /><UKbd>K</UKbd></span></div><div class="shortcut-row"><span>New request</span><UKbd>C</UKbd></div><div class="shortcut-row"><span>New request, anywhere</span><span><UKbd value="meta" /><UKbd>N</UKbd></span></div><div class="shortcut-row"><span>Navigate issue list</span><span><UKbd>J</UKbd><UKbd>K</UKbd></span></div><div class="shortcut-row"><span>Open focused issue</span><UKbd>↵</UKbd></div><div class="shortcut-row"><span>Close dialog</span><UKbd>Esc</UKbd></div><div class="shortcut-row"><span>Show shortcuts</span><UKbd>?</UKbd></div></template></UModal>
 
   <UModal v-model:open="taskOpen" :title="selected?.title ?? 'Issue details'" description="Task details, approved scope, and evidence." :ui="{ content: 'task-dialog' }">
-    <template #content><template v-if="selected"><header class="issue-detail-header"><div><span class="project-indicator" /><span>{{ projectName(selected.project_id) }}</span><UIcon name="i-lucide-chevron-right" /><span class="mono">{{ issueId(selected.id) }}</span><StatusBadge :status="selected.status" /></div><div class="detail-header-actions"><UTooltip text="Copy issue ID"><UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" aria-label="Copy issue ID" @click="copyText(issueId(selected.id))" /></UTooltip><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" aria-label="Close issue" @click="selectedId = null" /></div></header>
+    <template #content><template v-if="selected"><header class="issue-detail-header"><div><span class="project-indicator" /><span>{{ projectName(selected.project_id) }}</span><UIcon name="i-lucide-chevron-right" /><span class="mono">{{ issueId(selected.id) }}</span><StatusBadge :status="selected.status" /></div><div class="detail-header-actions"><ProviderUsageIndicator :health="codexHealth" :connected="connected" :loading="providerLoading" :refresh-error="providerRefreshError" /><UTooltip text="Copy issue ID"><UButton icon="i-lucide-copy" color="neutral" variant="ghost" size="xs" aria-label="Copy issue ID" @click="copyText(issueId(selected.id))" /></UTooltip><UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" aria-label="Close issue" @click="selectedId = null" /></div></header>
       <div class="issue-detail-layout"><div class="issue-detail-main"><div class="issue-title-area"><span class="section-eyebrow">{{ providerName(selected) === 'Codex' ? 'CODEX' : 'SIMULATION' }} · {{ issueId(selected.id) }}</span><h2>{{ selected.title }}</h2><UTabs v-model="detailTab" :items="detailTabs" :content="false" variant="link" color="neutral" size="sm" class="issue-detail-tabs" /></div><div class="issue-detail-scroll">
         <UAlert v-if="error" color="error" variant="soft" icon="i-lucide-circle-alert" :description="error" class="mb-5" /><UAlert v-if="selected.reason" color="warning" variant="soft" icon="i-lucide-circle-alert" :title="selectedFailure?.label ?? selected.reason" :description="`${selected.reason} ${selectedFailure?.recovery ?? selected.recovery_action ?? ''}`" class="mb-5" />
         <DependencyRequests :requests="data?.dependencyRequests.filter(request => request.task_id === selected?.id && ['pending', 'approved', 'running'].includes(request.status)) ?? []" :busy="busy" @decide="(request, action, feedback) => act({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action, feedback })" />

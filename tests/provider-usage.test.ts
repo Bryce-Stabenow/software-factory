@@ -13,7 +13,7 @@ import { CodexPlanner, type PlannerAdapter } from '../apps/factory-service/src/a
 import { FactoryService } from '../apps/factory-service/src/service.js';
 import { Store } from '../apps/factory-service/src/persistence/store.js';
 import type { ProviderHealth, Snapshot } from '../packages/contracts/src/index.js';
-import { localUsageTime, remainingText, resetText, usageNeedsRefresh, windowLabel } from '../apps/desktop/src/provider-usage.js';
+import { createUsageRefreshScheduler, usageIndicator, localUsageTime, resetText, usageNeedsRefresh, windowLabel } from '../apps/desktop/src/provider-usage.js';
 
 const fixture = JSON.parse(readFileSync(resolve('tests/fixtures/codex-usage.json'), 'utf8'));
 const checkedAt = '2026-11-27T00:00:00.000Z';
@@ -169,4 +169,103 @@ test('usage component renders accessible indicators, all groups, credits and dis
   assert.match(loading, /aria-busy="true"/); assert.match(loading, /Checking Codex usage/); assert.doesNotMatch(loading, /<progress /);
   const failed = await render({ usage, refreshError: 'Refresh failed' });
   assert.match(failed, /role="alert"/); assert.doesNotMatch(failed, /<progress /);
+});
+
+test('account primary survives deduplication and never falls back to named or secondary windows', () => {
+  for (const named of [fixture.rateLimitsByLimitId, Object.fromEntries(Object.entries(fixture.rateLimitsByLimitId).reverse())]) {
+    const usage = normalizeCodexUsage({ ...fixture, rateLimitsByLimitId: named, rateLimits: { ...fixture.rateLimits, primary: { usedPercent: 60 } } });
+    assert.equal(usage.accountPrimary?.remainingPercent, 40);
+    assert.equal(usage.groups.length, 2);
+  }
+  assert.equal(normalizeCodexUsage(fixture).accountPrimary?.remainingPercent, 75);
+  for (const primary of [undefined, false, {}, { usedPercent: '25' }, { usedPercent: NaN }]) {
+    const usage = normalizeCodexUsage({ ...fixture, rateLimits: { primary, secondary: { usedPercent: 0 } } });
+    assert.equal(usage.accountPrimary?.remainingPercent ?? null, null);
+  }
+  assert.equal(normalizeCodexUsage({ rateLimitsByLimitId: fixture.rateLimitsByLimitId }).accountPrimary, null);
+});
+
+const indicatorHealth = (percent: number | null): ProviderHealth => ({
+  id: 'codex', available: true, authenticated: true, message: '',
+  usage: { ...usageState('ready', '', checkedAt), accountPrimary: { id: 'primary', remainingPercent: percent, durationMinutes: 60, resetsAt: checkedAt } },
+});
+test('indicator shows only usable account primary percentages and explicit non-percentage states', () => {
+  for (const percent of [0, 50, 100, 0.001, 99.999]) {
+    const state = usageIndicator(indicatorHealth(percent), true, false);
+    assert.equal(state.remainingPercent, percent);
+    assert.equal(state.label, 'ChatGPT · Primary window · ' + remainingText(percent));
+  }
+  for (const percent of [null, NaN, Infinity, -1, 101]) assert.equal(usageIndicator(indicatorHealth(percent), true, false).remainingPercent, null);
+  const health = indicatorHealth(75);
+  for (const [state, label] of [
+    [usageIndicator(health, false, false), 'Service disconnected'],
+    [usageIndicator(health, true, true), 'Checking usage'],
+    [usageIndicator(health, true, false, 'failure'), 'Usage refresh failed'],
+    [usageIndicator(undefined, true, false), 'Usage unavailable'],
+    [usageIndicator({ ...health, authenticated: false }, true, false), 'Signed out'],
+    [usageIndicator({ ...health, available: false }, true, false), 'Provider unavailable'],
+    ...(['unavailable', 'unsupported', 'error', 'signed_out'] as const).map(status => [
+      usageIndicator({ ...health, usage: { ...health.usage!, status } }, true, false),
+      { unavailable: 'Usage unavailable', unsupported: 'Usage unsupported', error: 'Usage refresh failed', signed_out: 'Signed out' }[status],
+    ]),
+  ] as const) {
+    assert.equal((state as ReturnType<typeof usageIndicator>).remainingPercent, null);
+    assert.ok((state as ReturnType<typeof usageIndicator>).label.includes(label as string));
+  }
+});
+
+test('shared refresh lifecycle gates startup, focus, reconnect, failures, overlap and cleanup', async () => {
+  let now = Date.parse(checkedAt), connected = false, visible = true, calls = 0;
+  let usage = indicatorHealth(50).usage;
+  let wake = () => {}, tick = () => {}, unsubscribed = false, cleared = false;
+  let finish: (() => void) | undefined;
+  const scheduler = createUsageRefreshScheduler({
+    now: () => now,
+    state: () => ({ connected, visible, usage }),
+    refresh: () => { calls++; return new Promise<void>(resolve => { finish = resolve; }); },
+    subscribe: callback => { wake = callback; return () => { unsubscribed = true; }; },
+    interval: callback => { tick = callback; return () => { cleared = true; }; },
+  });
+  scheduler.start();
+  assert.equal(calls, 0);
+  connected = true; await scheduler.check(); assert.equal(calls, 0);
+  now += 60001; visible = false; wake(); tick(); assert.equal(calls, 0);
+  visible = true; wake(); assert.equal(calls, 1);
+  now += 60001; wake(); tick(); await scheduler.check(); assert.equal(calls, 1);
+  finish!(); await Promise.resolve(); await Promise.resolve();
+  // No new snapshot after a failed refresh: still throttle attempts.
+  wake(); assert.equal(calls, 1);
+  now += 60001; connected = false; tick(); assert.equal(calls, 1);
+  connected = true; const reconnect = scheduler.check(); assert.equal(calls, 2);
+  usage = { ...usage!, checkedAt: new Date(now).toISOString() };
+  finish!(); await reconnect;
+  scheduler.stop(); assert.ok(unsubscribed && cleared);
+  now += 60001; wake(); tick(); await scheduler.check(); assert.equal(calls, 2);
+});
+
+test('indicator renders a focusable label and clips the identical amber logo layer', async () => {
+  const filename = resolve('apps/desktop/src/ProviderUsageIndicator.vue');
+  const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename });
+  const script = compileScript(descriptor, { id: 'indicator-test', inlineTemplate: true });
+  const output = ts.transpileModule(script.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+    .replaceAll('from "vue"', 'from ' + JSON.stringify(import.meta.resolve('vue')))
+    .replaceAll("from 'vue'", 'from ' + JSON.stringify(import.meta.resolve('vue')))
+    .replaceAll("from './provider-usage'", 'from ' + JSON.stringify(pathToFileURL(resolve('apps/desktop/src/provider-usage.ts')).href));
+  const component = (await import('data:text/javascript;base64,' + Buffer.from(output).toString('base64'))).default;
+  const render = (props: Record<string, unknown>) => {
+    const app = createSSRApp(component, { connected: true, loading: false, ...props });
+    app.component('UTooltip', { setup: (_: unknown, { slots }: any) => () => slots.default?.() });
+    return renderToString(app);
+  };
+  for (const percent of [0, 50, 100, 25.5]) {
+    const html = await render({ health: indicatorHealth(percent) });
+    assert.match(html, /<button type="button"/);
+    assert.ok(html.includes('aria-label="ChatGPT · Primary window · ' + remainingText(percent) + '"'));
+    assert.ok(html.includes('clip-path:inset(0 ' + (100 - percent) + '% 0 0)'));
+  }
+  for (const props of [{ connected: false }, { loading: true }, { refreshError: 'failed' }, { health: indicatorHealth(null) }]) {
+    const html = await render({ health: indicatorHealth(50), ...props });
+    assert.doesNotMatch(html, /usage-indicator-fill/);
+    assert.match(html, /usage-indicator-logo/);
+  }
 });

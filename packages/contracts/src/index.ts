@@ -148,6 +148,7 @@ export interface ProviderUsage {
   checkedAt: string;
   explanation: string;
   groups: ProviderUsageGroup[];
+  accountPrimary?: ProviderUsageWindow | null;
 }
 export interface ProviderHealth { id: 'fake' | 'codex'; available: boolean; authenticated: boolean; message: string; version?: string; models?: { model: string; name: string; isDefault: boolean }[]; usage?: ProviderUsage }
 export interface Snapshot { manualVerifications: ManualVerification[]; dependencyRequests: DependencyRequest[]; projects: Project[]; requests: Request[]; requestRevisions: RequestRevision[]; tasks: Task[]; plans: PlanRevision[]; approvals: Approval[]; events: DomainEvent[]; runs: AgentRun[]; questions: Question[]; reviews: Review[]; evidence: EvidenceBundle[]; workspaces: Workspace[]; validations: ValidationRun[]; initializations: InitializationRun[]; providers: ProviderHealth[]; cursor: number; health: { provider: 'mixed'; mode: string; service: string } }

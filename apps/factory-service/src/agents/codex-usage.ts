@@ -51,6 +51,7 @@ export function normalizeCodexUsage(value: unknown, checkedAt = new Date().toISO
     // UI IDs are local; provider names/keys only pass through the bounded label filter.
     if (result) groups.push({ ...result, id: 'limit-' + groups.length });
   }
+  const accountPrimary = window(record(source.rateLimits)?.primary, 'primary');
   const legacy = group(source.rateLimits, 'Account limits');
   if (legacy) {
     const legacyId = record(source.rateLimits)?.limitId;
@@ -64,5 +65,5 @@ export function normalizeCodexUsage(value: unknown, checkedAt = new Date().toISO
       source.rateLimits == null && named && !Object.keys(named).length;
     return usageState(missing ? 'unavailable' : 'error', missing ? 'Codex did not provide usage analytics for this account.' : 'Codex returned no usable usage information. Try refreshing.', checkedAt);
   }
-  return { status: 'ready', checkedAt, explanation: 'Current allowance reported by Codex. Limits are shared; per-model usage is not supplied by this protocol.', groups };
+  return { status: 'ready', checkedAt, explanation: 'Current allowance reported by Codex. Limits are shared; per-model usage is not supplied by this protocol.', groups, accountPrimary };
 }
