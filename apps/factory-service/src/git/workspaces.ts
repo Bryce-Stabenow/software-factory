@@ -10,8 +10,8 @@ import { allowedPath, redact } from '../agents/snapshot.js';
 import { CodexError } from '../agents/rpc.js';
 
 const gitEnvironment = () => ({ PATH: process.env.PATH, LANG: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' });
-export function git(path: string, args: string[], maxBuffer = 4 * 1024 * 1024): string {
-  try { return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-C', path, ...args], { encoding: 'utf8', timeout: 15000, maxBuffer, env: gitEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] }); }
+export function git(path: string, args: string[], maxBuffer = 4 * 1024 * 1024, timeout = 15000): string {
+  try { return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-C', path, ...args], { encoding: 'utf8', timeout, maxBuffer, env: gitEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch { fail('WORKSPACE_CONFLICT', 'Git could not complete the workspace operation. Check the repository, branch, and existing worktree; preserved files were not reset.'); }
 }
 async function mutateGit(path: string, args: string[], signal?: AbortSignal, onProcess?: (pid: number) => void) {

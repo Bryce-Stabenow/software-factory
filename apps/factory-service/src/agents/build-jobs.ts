@@ -23,6 +23,8 @@ type BuildJob = { id: string; taskId: string; stage: 'implement' | 'validate' | 
 export class BuildJobs {
   private jobs = new Map<string, BuildJob>();
   private closing = false;
+  onSettled: () => void = () => {};
+  hasJob(taskId: string) { return this.jobs.has(taskId); }
   readonly evidence: EvidenceManager;
   readonly dependencies: DependencyApprovals;
   constructor(private store: Store, private workflow: Workflow, readonly workspaces: WorkspaceManager, private dataDir: string, private pool: RunPool, private implementer: ImplementationAdapter = new CodexImplementer(), private validator: ValidationAdapter = new CodexValidationRunner(), private reviewer: ReviewAdapter = new CodexReviewer()) { this.evidence = new EvidenceManager(store, workspaces); this.dependencies = new DependencyApprovals(store, workspaces, validator, dataDir); }
@@ -57,7 +59,7 @@ export class BuildJobs {
       } else if (stage === 'review' && task.status === 'CODE_REVIEW' && !recovery) {
         // Continue a completed Milestone 3 task through fresh checks and independent review.
       } else if (recovery) {
-        if (!['BLOCKED', 'FAILED', 'CANCELLED'].includes(task.status)) fail('INVALID_TRANSITION', 'Only stopped or interrupted implementation work can be resumed.');
+        if (!['BLOCKED', 'FAILED'].includes(task.status)) fail('INVALID_TRANSITION', 'Only stopped or interrupted implementation work can be resumed.');
         const details = this.workspaces.inspect(task);
         if (details.currentHead !== recovery.expectedHead || details.workspaceDigest !== recovery.expectedWorkspaceDigest) fail('STALE_EVIDENCE', 'The worktree changed since inspection. Refresh its changes before resuming.');
         if (stage !== 'implement' && details.dirty) fail('WORKSPACE_CONFLICT', 'Validation requires a clean committed worktree. Resume implementation to finish and commit preserved edits first.');
@@ -65,7 +67,7 @@ export class BuildJobs {
       } else if (task.status !== 'QUEUED_FOR_BUILD') {
         const workspace = this.workspaces.get(taskId);
         const previous = this.store.db.prepare("SELECT id FROM agent_runs WHERE task_id=? AND stage IN ('implement','validate','review','repair') LIMIT 1").get(taskId);
-        if (!previous || !['BLOCKED', 'FAILED', 'CANCELLED'].includes(task.status) || workspace && !(workspace.cleanup_status === 'creating' && !existsSync(workspace.path))) fail('INVALID_TRANSITION', 'Inspect the preserved worktree and use explicit recovery before restarting implementation.');
+        if (!previous || !['BLOCKED', 'FAILED'].includes(task.status) || workspace && !(workspace.cleanup_status === 'creating' && !existsSync(workspace.path))) fail('INVALID_TRANSITION', 'Inspect the preserved worktree and use explicit recovery before restarting implementation.');
         task = this.workflow.transition(task.id, task.version, 'QUEUED_FOR_BUILD', 'build.setup_retried');
       }
       const attempts = this.store.db.prepare('SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage=? AND approved_plan_id=? AND implementation_started=1').get(task.id, stage, task.approved_plan_revision_id) as { n: number };
@@ -78,7 +80,7 @@ export class BuildJobs {
       const done = new Promise<void>(resolve => { finish = resolve; });
       const job: BuildJob = { id, taskId, stage, controller: new AbortController(), done, finish, queuedAt: Date.now() };
       this.jobs.set(taskId, job);
-      setImmediate(() => { void this.run(job).finally(() => { this.jobs.delete(taskId); finish(); }); });
+      setImmediate(() => { void this.run(job).finally(() => { this.jobs.delete(taskId); this.onSettled(); finish(); }); });
       return task;
     });
   }
@@ -180,7 +182,7 @@ export class BuildJobs {
     } catch (error) {
       const stopped = job.controller.signal.aborted;
       const code = stopped ? 'CANCELLED' : error instanceof CodexError || error instanceof FactoryError ? error.code : 'BUILD_FAILED';
-      const message = stopped ? 'Work stopped. The task worktree and partial edits were preserved.' : error instanceof CodexError || error instanceof FactoryError ? error.message : 'Implementation or validation failed. The worktree and logs were preserved for inspection and recovery.';
+      const message = stopped ? this.closing ? 'Work interrupted by shutdown. The task worktree and partial edits were preserved.' : 'Work cancelled. Task files and logs will be deleted after the worker stops.' : error instanceof CodexError || error instanceof FactoryError ? error.message : 'Implementation or validation failed. The worktree and logs were preserved for inspection and recovery.';
       const failure = classifyFailure(code, message);
       this.store.transaction(() => {
         this.store.db.prepare("UPDATE agent_runs SET status=?,finished_at=?,error_code=?,summary=COALESCE(summary,?) WHERE id=? AND status IN ('queued','starting','running','stopping')").run(stopped ? this.closing ? 'interrupted' : 'cancelled' : 'failed', new Date().toISOString(), code, message, job.id);
@@ -462,7 +464,7 @@ Snapshot omitted files: ${snapshot.omitted}. Deleted files appear in the diff. I
     for (const task of this.store.db.prepare("SELECT * FROM tasks WHERE status IN ('BUILDING','VALIDATING','REPAIRING') AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE task_id=tasks.id AND status IN ('queued','starting','running','waiting_permission','stopping'))").all() as Task[]) {
       this.workflow.transition(task.id, task.version, 'BLOCKED', 'build.recovery_required', 'The service stopped between pipeline stages. Completion was not assumed.', 'Inspect the preserved worktree and explicitly revalidate or resume implementation.');
     }
-    for (const workspace of this.store.db.prepare('SELECT task_id FROM workspaces').all() as { task_id: string }[]) {
+    for (const workspace of this.store.db.prepare("SELECT w.task_id FROM workspaces w JOIN tasks t ON t.id=w.task_id WHERE t.status NOT IN ('CANCELLED','REJECTED','MERGED')").all() as { task_id: string }[]) {
       const task = this.workflow.getTask(workspace.task_id);
       try { this.inspect(task.id); }
       catch {

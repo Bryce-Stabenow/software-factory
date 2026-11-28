@@ -249,7 +249,7 @@ test('initialization failure blocks before implementation without consuming repa
   fail = false; h.resume(h.snapshot().tasks[0], 'implement'); await h.service.builds.idle();
   assert.equal(h.snapshot().tasks[0].status, 'FINAL_REVIEW', h.snapshot().tasks[0].reason ?? ''); assert.equal(h.snapshot().initializations.length, 2); assert.equal(h.implementationCalls, 1);
 });
-test('initialization cancellation preserves logs and worktree and resumes explicitly', async t => {
+test('initialization cancellation deletes logs and worktree after stopping', async t => {
   let hang = true, started = false;
   const runner = new FixtureValidator();
   const h = await setup(t, { validator: { async run(input) {
@@ -258,8 +258,8 @@ test('initialization cancellation preserves logs and worktree and resumes explic
   } } });
   await configureYaml(h); h.approve(await h.makeTask()); await waitFor(() => started);
   const task = h.snapshot().tasks[0]; h.call({ type: 'task.cancel', taskId: task.id, expectedVersion: task.version, reason: 'Stop setup' }); await h.service.builds.idle();
-  assert.equal(h.snapshot().initializations[0].status, 'cancelled'); assert.match(h.snapshot().initializations[0].log_text, /partial initialization/); assert.doesNotMatch(h.snapshot().initializations[0].log_text, /secret-value/); assert.equal(h.implementationCalls, 0);
-  hang = false; h.resume(h.snapshot().tasks[0], 'implement'); await h.service.builds.idle(); assert.equal(h.snapshot().tasks[0].status, 'FINAL_REVIEW');
+  assert.equal(h.snapshot().initializations[0].status, 'cancelled'); assert.equal(h.snapshot().initializations[0].log_text, ''); assert.doesNotMatch(h.snapshot().initializations[0].log_text, /secret-value/); assert.equal(h.implementationCalls, 0);
+  assert.equal(existsSync(h.snapshot().workspaces[0].path), false);
 });
 test('initialization source edits are preserved and block implementation', async t => {
   const h = await setup(t);

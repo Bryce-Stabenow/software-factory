@@ -176,7 +176,7 @@ test('source mutation during review invalidates validation and prevents publicat
   h = await setup(t, { reviewer }); h.approve(await h.makeTask()); await h.service.builds.idle();
   assert.equal(h.snapshot().tasks[0].status, 'BLOCKED'); assert.equal(h.snapshot().validations[0].status, 'stale'); assert.equal(h.snapshot().reviews.length, 0);
 });
-test('cancelling independent review stops publication and supports explicit revalidation recovery', async t => {
+test('cancelling independent review stops publication and permanently cleans task files', async t => {
   let reviewing = false, hang = true;
   const reviewer: ReviewAdapter = { async review(input) {
     reviewing = true;
@@ -186,7 +186,8 @@ test('cancelling independent review stops publication and supports explicit reva
   const h = await setup(t, { reviewer }); h.approve(await h.makeTask()); await waitFor(() => reviewing);
   const task = h.snapshot().tasks[0]; h.call({ type: 'task.cancel', taskId: task.id, expectedVersion: task.version, reason: 'Stop review' }); await h.service.builds.idle();
   assert.equal(h.snapshot().tasks[0].status, 'CANCELLED'); assert.equal(h.snapshot().evidence.length, 0); assert.equal(h.snapshot().reviews.length, 0);
-  hang = false; h.resume(h.snapshot().tasks[0], 'validate'); await h.service.builds.idle(); assert.equal(h.snapshot().tasks[0].status, 'FINAL_REVIEW'); assert.equal(h.implementationCalls, 1);
+  assert.equal(existsSync(h.snapshot().workspaces[0].path), false);
+  assert.equal(h.service.dispatch({ type: 'task.resume', taskId: task.id, expectedVersion: h.snapshot().tasks[0].version, stage: 'validate', expectedHead: '0'.repeat(40), expectedWorkspaceDigest: '0'.repeat(64) }).ok, false);
 });
 test('human changes require feedback, remain in scope, and create a fresh evidence bundle before acceptance', async t => {
   const h = await setup(t); h.approve(await h.makeTask()); await h.service.builds.idle();
@@ -198,11 +199,11 @@ test('human changes require feedback, remain in scope, and create a fresh eviden
   assert.equal(after.approvals.filter(approval => approval.gate === 'final' && approval.action === 'request_changes').length, 1);
   h.call(finalCommand(h)); assert.equal(h.snapshot().tasks[0].status, 'ACCEPTED');
 });
-test('final rejection requires a reason and preserves the reviewed worktree', async t => {
+test('final rejection requires a reason and deletes the reviewed worktree', async t => {
   const h = await setup(t); h.approve(await h.makeTask()); await h.service.builds.idle();
   assert.equal(h.service.dispatch(finalCommand(h, 'reject')).ok, false);
   h.call(finalCommand(h, 'reject', 'This change is no longer needed.'));
-  assert.equal(h.snapshot().tasks[0].status, 'REJECTED'); assert.ok(existsSync(h.snapshot().workspaces[0].path)); assert.equal(h.snapshot().tasks[0].accepted_commit_sha, null);
+  assert.equal(h.snapshot().tasks[0].status, 'REJECTED'); assert.equal(existsSync(h.snapshot().workspaces[0].path), false); assert.equal(h.snapshot().tasks[0].accepted_commit_sha, null);
 });
 test('restart interrupts a reviewer without assuming pass or automatically resuming', async t => {
   const h = await setup(t); h.approve(await h.makeTask()); await h.service.builds.idle();
@@ -229,7 +230,7 @@ test('project check changes revoke acceptance and require new validation and rev
   assert.equal(h.snapshot().tasks[0].status, 'BLOCKED'); assert.equal(h.snapshot().tasks[0].accepted_commit_sha, null); assert.equal(h.snapshot().reviews[0].status, 'stale');
   h.resume(h.snapshot().tasks[0], 'validate'); await h.service.builds.idle(); assert.equal(h.snapshot().tasks[0].status, 'FINAL_REVIEW');
 });
-test('cancelling a repair preserves edits and prevents fresh evidence publication', async t => {
+test('cancelling a repair deletes edits and prevents fresh evidence publication', async t => {
   let writes = 0, repairing = false;
   const implementer: ImplementationAdapter = { async implement(input) {
     writes++; const tools = new WorkspaceFiles(input.cwd, input.guard), before = JSON.parse(tools.call('read_repository_file', { path: 'greeting.cjs' }));
@@ -241,7 +242,7 @@ test('cancelling a repair preserves edits and prevents fresh evidence publicatio
   const h = await setup(t, { implementer, reviewer }); h.approve(await h.makeTask()); await waitFor(() => repairing);
   const task = h.snapshot().tasks[0], workspace = h.snapshot().workspaces[0];
   h.call({ type: 'task.cancel', taskId: task.id, expectedVersion: task.version, reason: 'Stop the partial repair' }); await h.service.builds.idle();
-  assert.equal(h.snapshot().tasks[0].status, 'CANCELLED'); assert.match(readFileSync(join(workspace.path, 'greeting.cjs'), 'utf8'), /preserved partial repair/); assert.equal(h.snapshot().evidence.length, 0);
+  assert.equal(h.snapshot().tasks[0].status, 'CANCELLED'); assert.equal(existsSync(workspace.path), false); assert.equal(h.snapshot().evidence.length, 0);
 });
 
 test('missing validation tools block for setup without consuming repair attempts and recover through validation', async t => {

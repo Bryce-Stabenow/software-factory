@@ -12,6 +12,8 @@ type Job = { id: string; task: Task; controller: AbortController; done: Promise<
 export class PlanningJobs {
   private jobs = new Map<string, Job>();
   private closing = false;
+  onSettled: () => void = () => {};
+  hasJob(taskId: string) { return this.jobs.has(taskId); }
   readonly planner: PlannerAdapter;
   constructor(private store: Store, private workflow: Workflow, private dataDir: string, planner?: PlannerAdapter, private pool = new RunPool()) { this.planner = planner ?? new CodexPlanner(); }
   enqueue(taskId: string) {
@@ -34,7 +36,7 @@ export class PlanningJobs {
     for (const job of this.jobs.values()) {
       if (job.started) continue;
       job.started = true;
-      void this.run(job).finally(() => { this.jobs.delete(job.task.id); job.finish(); this.pump(); });
+      void this.run(job).finally(() => { this.jobs.delete(job.task.id); this.onSettled(); job.finish(); this.pump(); });
     }
   }
   private event(job: Job, event: PlannerEvent) {
@@ -97,7 +99,7 @@ export class PlanningJobs {
     this.closing = true;
     for (const job of this.jobs.values()) {
       job.controller.abort();
-      if (!job.started) { job.started = true; void this.run(job).finally(() => { this.jobs.delete(job.task.id); job.finish(); }); }
+      if (!job.started) { job.started = true; void this.run(job).finally(() => { this.jobs.delete(job.task.id); this.onSettled(); job.finish(); }); }
     }
     await this.idle();
   }

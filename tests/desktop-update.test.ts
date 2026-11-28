@@ -30,16 +30,24 @@ function setup(t: { after: (fn: () => void) => void }) {
   return { root, db, order, options };
 }
 
-test('desktop update retains live data, backs up WAL commits and artifacts, and replaces the app', async t => {
-  const h = setup(t), result = await installDesktopUpdate(h.options);
+test('successful desktop updates retain live data and delete all update backups', async t => {
+  const h = setup(t);
+  mkdirSync(join(h.options.backupRoot, 'older-update'), { recursive: true });
+  writeFileSync(join(h.options.backupRoot, 'older-update/backup'), 'old');
+  const launch = h.options.launchApp;
+  h.options.launchApp = async path => {
+    const backupDir = readdirSync(h.options.backupRoot).find(name => name !== 'older-update')!;
+    const backup = new Database(join(h.options.backupRoot, backupDir, 'data/factory.db'), { readonly: true });
+    try { assert.deepEqual(backup.prepare('SELECT * FROM notes').all(), h.db.prepare('SELECT * FROM notes').all()); }
+    finally { backup.close(); }
+    await launch(path);
+  };
+  const result = await installDesktopUpdate(h.options);
   assert.equal(readFileSync(join(result.targetApp, 'version'), 'utf8'), 'new');
-  assert.equal(readFileSync(join(result.backupDir, 'Kulumin.app/version'), 'utf8'), 'old');
   assert.equal(h.db.prepare('SELECT body FROM notes').get().body, 'Keep my projects, tasks and approvals');
-  const backup = new Database(join(result.backupDir, 'data/factory.db'), { readonly: true });
-  try { assert.deepEqual(backup.prepare('SELECT * FROM notes').all(), h.db.prepare('SELECT * FROM notes').all()); }
-  finally { backup.close(); }
-  assert.equal(readFileSync(join(result.backupDir, 'data/artifacts/log.txt'), 'utf8'), 'Retained log');
-  for (const path of ['service.lock', 'service-owner.db', 'factory.db-wal', 'factory.db-shm']) assert.equal(existsSync(join(result.backupDir, 'data', path)), false);
+  assert.equal(readFileSync(join(h.options.dataDir, 'artifacts/log.txt'), 'utf8'), 'Retained log');
+  assert.equal(result.backupDir, null);
+  assert.equal(existsSync(h.options.backupRoot), false);
   assert.deepEqual(h.order, ['verify', 'quit', 'lock', 'verify', 'release', 'launch']);
   assert.deepEqual(readdirSync(join(h.root, 'Applications')), ['Kulumin.app']);
 });

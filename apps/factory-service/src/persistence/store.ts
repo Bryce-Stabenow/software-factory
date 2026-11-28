@@ -35,7 +35,7 @@ export class Store {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
     const current = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null };
-    if ((current.version ?? 0) > 9) throw new Error('Database schema is newer than this service');
+    if ((current.version ?? 0) > 10) throw new Error('Database schema is newer than this service');
     if (!current.version) this.transaction(() => {
       this.db.exec(migration);
       this.db.prepare('INSERT INTO schema_migrations VALUES (1, ?)').run(new Date().toISOString());
@@ -98,6 +98,18 @@ export class Store {
         feedback TEXT NOT NULL DEFAULT '', log_text TEXT NOT NULL DEFAULT '', exit_code INTEGER,
         created_at TEXT NOT NULL, decided_at TEXT, finished_at TEXT);
         INSERT INTO schema_migrations VALUES (9, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
+    });
+    if ((current.version ?? 0) < 10) this.transaction(() => {
+      this.db.exec(`DROP TRIGGER immutable_evidence_delete;
+        CREATE TRIGGER immutable_evidence_delete BEFORE DELETE ON evidence_bundles
+        WHEN NOT EXISTS (SELECT 1 FROM tasks WHERE id=OLD.task_id AND status IN ('CANCELLED','REJECTED','MERGED'))
+        BEGIN SELECT RAISE(ABORT, 'Evidence bundles are immutable until task cleanup'); END;
+        DROP TRIGGER immutable_event_delete;
+        CREATE TRIGGER immutable_event_delete BEFORE DELETE ON events
+        WHEN OLD.type NOT IN ('run.progress','run.stderr','run.output') OR NOT EXISTS
+          (SELECT 1 FROM tasks WHERE id=OLD.task_id AND status IN ('CANCELLED','REJECTED','MERGED'))
+        BEGIN SELECT RAISE(ABORT, 'Events are append-only except final task logs'); END;
+        INSERT INTO schema_migrations VALUES (10, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
     });
   }
   applicationSettings(): ApplicationSettings {

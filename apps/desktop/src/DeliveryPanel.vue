@@ -32,7 +32,7 @@ onMounted(() => run('refresh'));
     <div class="section-title"><UIcon name="i-lucide-git-merge" /><h3>{{ task.status === 'MERGED' ? 'Merged · ready to push' : 'Deliver accepted work' }}</h3></div>
     <p v-if="task.status === 'ACCEPTED'">Merge the accepted commit into the project’s default branch, or push the task branch for collaboration.</p>
     <p v-else>The accepted commit is included in the default branch. Push it when you’re ready to publish.</p>
-    <p class="field-note">Accepted commit <code>{{ task.accepted_commit_sha?.slice(0, 12) }}</code>. Worktrees and review evidence are preserved.</p>
+    <p class="field-note">Accepted commit <code>{{ task.accepted_commit_sha?.slice(0, 12) }}</code>. {{ task.status === 'MERGED' ? 'The worktree and logs are deleted. Review decisions are retained.' : 'The worktree is kept until merged.' }}</p>
     <UAlert v-if="error" color="error" variant="subtle" :description="error" />
     <UAlert v-if="success" color="success" variant="subtle" :description="success" />
     <template v-if="details">

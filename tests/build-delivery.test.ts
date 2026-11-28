@@ -27,9 +27,11 @@ test('delivery merges only the accepted commit, protects dirty and stale checkou
   assert.equal(h.snapshot().tasks[0].status, 'MERGED');
   assert.equal(git(h.repo, ['rev-parse', 'HEAD']).trim(), workspace.head_sha);
   assert.equal(readFileSync(join(h.repo, 'greeting.cjs'), 'utf8'), implemented);
-  assert.ok(existsSync(workspace.path));
+  assert.equal(existsSync(workspace.path), false);
+  assert.equal(h.snapshot().workspaces[0].cleanup_status, 'removed');
   assert.ok(h.snapshot().events.some(event => event.type === 'delivery.mergeRecorded'));
   await h.restart(); assert.equal(h.snapshot().tasks[0].status, 'MERGED');
+  assert.equal(h.snapshot().workspaces[0].cleanup_status, 'removed');
 });
 
 test('delivery merges diverged branches and rejects conflicts without changing either checkout', async t => {

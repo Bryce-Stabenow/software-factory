@@ -73,5 +73,7 @@ export async function installDesktopUpdate({ sourceApp, targetApp, dataDir, back
   // restore an older database automatically after launch has been attempted.
   try { await launchApp(targetApp); }
   catch (error) { throw new Error(`The update is installed, but launch failed: ${error.message}. Open ${targetApp} manually. Backup: ${backupDir}`); }
-  return { targetApp, dataDir, backupDir };
+  // Rollback snapshots are temporary; successful updates retain no backups.
+  rmSync(backupRoot, { recursive: true, force: true });
+  return { targetApp, dataDir, backupDir: null };
 }

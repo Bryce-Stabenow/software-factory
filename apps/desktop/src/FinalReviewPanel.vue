@@ -9,7 +9,7 @@ const acknowledge = ref(false);
 const evidence = computed(() => JSON.parse(props.bundle.body_json));
 const override = computed(() => evidence.value.mode === 'override');
 const earlierReviews = computed(() => evidence.value.reviewHistory.filter((review: { id: string }) => review.id !== evidence.value.review?.id));
-const canDecide = computed(() => props.status === 'FINAL_REVIEW' || override.value && ['BLOCKED', 'FAILED', 'CANCELLED'].includes(props.status));
+const canDecide = computed(() => props.status === 'FINAL_REVIEW' || override.value && ['BLOCKED', 'FAILED'].includes(props.status));
 const current = computed(() => props.details && !props.details.dirty && props.details.currentHead === props.bundle.commit_sha && props.details.workspaceDigest === evidence.value.workspaceDigest);
 const summaries = computed(() => evidence.value.implementations.map((run: { id: string; stage: string; summary: string }) => ({ ...run, result: JSON.parse(run.summary || '{}') })));
 </script>

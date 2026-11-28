@@ -1,3 +1,4 @@
+import { TaskCleanup } from './operations/cleanup.js';
 import { repositoryConfigurationState, writeRepositoryConfiguration, verificationCommands } from './configuration/repository.js';
 import { Operations } from './operations/diagnostics.js';
 import { randomUUID } from 'node:crypto';
@@ -29,6 +30,7 @@ export class FactoryService {
   readonly builds: BuildJobs;
   readonly operations: Operations;
   readonly delivery: Delivery;
+  readonly cleanup: TaskCleanup;
   private healthRefresh?: Promise<ProviderHealth>;
   private codexHealth: ProviderHealth = { id: 'codex', available: false, authenticated: false, message: 'Not checked. Check the local Codex CLI connection in Settings.' };
   constructor(readonly store: Store, options: { planner?: PlannerAdapter; implementer?: ImplementationAdapter; validator?: ValidationAdapter; reviewer?: ReviewAdapter; dataDir?: string; workspaceRoot?: string } = {}) {
@@ -38,6 +40,8 @@ export class FactoryService {
     this.planning = new PlanningJobs(store, this.workflow, dataDir, options.planner, pool);
     this.builds = new BuildJobs(store, this.workflow, new WorkspaceManager(store, options.workspaceRoot ?? defaultWorkspaceRoot(dataDir)), dataDir, pool, options.implementer, options.validator, options.reviewer);
     this.delivery = new Delivery(store, this.workflow, this.builds.workspaces);
+    this.cleanup = new TaskCleanup(store, this.builds.workspaces, dataDir, id => this.builds.hasJob(id) || this.planning.hasJob(id));
+    this.builds.onSettled = this.planning.onSettled = () => this.cleanup.sweep();
     this.workflow.verifyMerged = task => this.delivery.verifyMerged(task);
     this.workflow.verifyFinalEvidence = task => this.builds.evidence.verify(task);
   }
@@ -87,7 +91,7 @@ export class FactoryService {
   }
 
   dispatch(input: unknown): Response {
-    try { return { ok: true, data: this.execute(commandSchema.parse(input)) }; }
+    try { const data = this.execute(commandSchema.parse(input)); this.cleanup.sweep(); return { ok: true, data }; }
     catch (error) {
       if (error instanceof FactoryError) return { ok: false, error: { code: error.code, message: error.message } };
       if (error instanceof CodexError) return { ok: false, error: { code: error.code === 'POLICY_DENIED' ? 'POLICY_DENIED' : error.code === 'CONFLICT' ? 'CONFLICT' : 'INTERNAL_ERROR', message: error.message } };
@@ -102,7 +106,7 @@ export class FactoryService {
     switch (command.type) {
       case 'task.recordVerification': return this.store.transaction(() => {
         const task = this.workflow.getTask(command.taskId, command.expectedVersion);
-        if (!['BLOCKED', 'FAILED', 'CANCELLED'].includes(task.status)) fail('INVALID_TRANSITION', 'Record human verification for stopped work awaiting recovery.');
+        if (!['BLOCKED', 'FAILED'].includes(task.status)) fail('INVALID_TRANSITION', 'Record human verification for stopped work awaiting recovery.');
         if (this.store.db.prepare("SELECT id FROM agent_runs WHERE task_id=? AND status IN ('queued','starting','running','waiting_permission','stopping')").get(task.id)) fail('CONFLICT', 'Wait for the worker to stop before recording manual results.');
         this.workflow.assertApproved(task);
         const details = this.builds.workspaces.inspect(task);
@@ -268,7 +272,7 @@ export class FactoryService {
       });
       case 'task.prepareOverride': return this.store.transaction(() => {
         const task = this.workflow.getTask(command.taskId, command.expectedVersion);
-        if (!['BLOCKED', 'FAILED', 'CANCELLED'].includes(task.status)) fail('INVALID_TRANSITION', 'Override review is available for failed, blocked, or cancelled work.');
+        if (!['BLOCKED', 'FAILED'].includes(task.status)) fail('INVALID_TRANSITION', 'Override review is available for failed or blocked work.');
         if (this.store.db.prepare("SELECT id FROM agent_runs WHERE task_id=? AND status IN ('queued','starting','running','waiting_permission','stopping')").get(task.id)) fail('CONFLICT', 'Wait for the current worker to stop before preparing override evidence.');
         this.workflow.assertApproved(task);
         const details = this.builds.workspaces.inspect(task);
@@ -280,7 +284,7 @@ export class FactoryService {
       case 'task.reviewFinal': {
         let task = this.workflow.getTask(command.taskId, command.expectedVersion);
         const override = command.action === 'accept_override';
-        if (override ? !['BLOCKED', 'FAILED', 'CANCELLED'].includes(task.status) : task.status !== 'FINAL_REVIEW') fail('INVALID_TRANSITION', 'This task is not awaiting this kind of human review.');
+        if (override ? !['BLOCKED', 'FAILED'].includes(task.status) : task.status !== 'FINAL_REVIEW') fail('INVALID_TRANSITION', 'This task is not awaiting this kind of human review.');
         // Inspect outside the decision transaction so invalidation survives a rejected stale command.
         this.builds.inspect(task.id);
         task = this.workflow.getTask(task.id, command.expectedVersion);
@@ -293,7 +297,7 @@ export class FactoryService {
           if (command.action !== 'accept' && !command.feedback?.trim()) fail('INVALID_INPUT', override ? 'Explain why you are accepting the known failures.' : 'Explain the requested changes or rejection.');
           this.store.db.prepare('INSERT INTO approvals(id,task_id,gate,action,artifact_id,artifact_digest,commit_sha,feedback,actor,decided_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(randomUUID(), task.id, 'final', command.action, evidence.id, evidence.sha256_digest, evidence.commit_sha, command.feedback ?? '', 'local-human', now);
           if (command.action === 'request_changes') return this.builds.enqueue(task.id, task.version, 'repair');
-          const result = this.workflow.transition(task.id, task.version, command.action === 'accept' || override ? 'ACCEPTED' : 'REJECTED', 'final.' + command.action, command.action === 'reject' ? command.feedback : undefined, command.action === 'reject' ? 'The worktree is preserved. Create a revised request if needed.' : undefined);
+          const result = this.workflow.transition(task.id, task.version, command.action === 'accept' || override ? 'ACCEPTED' : 'REJECTED', 'final.' + command.action, command.action === 'reject' ? command.feedback : undefined, command.action === 'reject' ? 'Task files are deleted. Create a revised request if needed.' : undefined);
           if (command.action === 'accept' || override) this.store.db.prepare('UPDATE tasks SET accepted_commit_sha=? WHERE id=?').run(evidence.commit_sha, task.id);
           if (override) this.store.db.prepare('UPDATE workspaces SET head_sha=? WHERE task_id=?').run(evidence.commit_sha, task.id);
           return this.workflow.getTask(result.id);
@@ -326,8 +330,7 @@ export class FactoryService {
         return JSON.parse(task.provider_policy_json).provider === 'codex' ? this.planning.enqueue(task.id) : this.plan(task.id);
       });
       case 'task.cancel': {
-        const hasBuild = !!this.store.db.prepare("SELECT id FROM agent_runs WHERE task_id=? AND stage IN ('implement','validate','review','repair') LIMIT 1").get(command.taskId);
-        const task = this.workflow.transition(command.taskId, command.expectedVersion, 'CANCELLED', 'task.cancelled', command.reason, hasBuild ? 'Inspect the preserved worktree, then explicitly resume implementation or validation.' : 'Create a new task from a revised request.');
+        const task = this.workflow.transition(command.taskId, command.expectedVersion, 'CANCELLED', 'task.cancelled', command.reason, 'Task files are deleted after workers stop. Create a new task from a revised request.');
         this.planning.stop(task.id);
         this.builds.stop(task.id);
         return task;
@@ -372,5 +375,6 @@ export class FactoryService {
         this.store.event('run.interrupted', task.project_id, task.id, { runId: run.id });
       }
     });
+    this.cleanup.sweep();
   }
 }

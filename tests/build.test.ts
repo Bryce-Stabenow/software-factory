@@ -41,13 +41,13 @@ test('failing checks preserve the commit and never mark the task reviewed or acc
   h.approve(await h.makeTask()); await h.service.builds.idle();
   const snapshot = h.snapshot(); assert.equal(snapshot.tasks[0].status, 'BLOCKED'); assert.equal(snapshot.validations[0].exit_code, 7); assert.equal(snapshot.validations[0].status, 'failed'); assert.ok(snapshot.workspaces[0].head_sha);
 });
-test('cancellation preserves partial edits and prevents a late completion from publishing', async t => {
+test('cancellation deletes partial edits after the worker stops and prevents late publication', async t => {
   const h = await setup(t, { hang: true }); h.approve(await h.makeTask());
   await waitFor(() => h.snapshot().events.some(event => event.type === 'run.progress' && JSON.parse(event.payload_json).message?.includes('Fixture wrote')));
   const task = h.snapshot().tasks[0], workspace = h.snapshot().workspaces[0];
   h.call({ type: 'task.cancel', taskId: task.id, expectedVersion: task.version, reason: 'Stop partial implementation' }); await h.service.builds.idle();
-  assert.equal(h.snapshot().tasks[0].status, 'CANCELLED'); assert.match(readFileSync(join(workspace.path, 'greeting.cjs'), 'utf8'), /preserved partial/);
-  assert.equal(git(workspace.path, ['rev-parse', 'HEAD']).trim(), workspace.base_sha); assert.equal(h.snapshot().validations.length, 0);
+  assert.equal(h.snapshot().tasks[0].status, 'CANCELLED'); assert.equal(existsSync(workspace.path), false);
+  assert.equal(h.snapshot().workspaces[0].cleanup_status, 'removed'); assert.equal(h.snapshot().validations.length, 0);
 });
 test('two simultaneous implementation tasks use different worktrees and branches', async t => {
   const h = await setup(t, { enabled: false }); const first = await h.makeTask('First greeting'), second = await h.makeTask('Second greeting'); h.approve(first); h.approve(second); h.configure([check], true);

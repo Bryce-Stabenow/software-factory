@@ -49,6 +49,6 @@ async function main() {
       run('/usr/bin/open', args);
     },
   });
-  console.log(`\nUpdated and launched ${result.targetApp}\nPreserved data: ${result.dataDir}\nPrevious app and data backup: ${result.backupDir}`);
+  console.log(`\nUpdated and launched ${result.targetApp}\nPreserved data: ${result.dataDir}\nTemporary update backups deleted.`);
 }
 main().catch(error => { console.error(`\nRebuild failed: ${error.message}`); process.exitCode = 1; });
