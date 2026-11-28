@@ -35,7 +35,7 @@ export class Store {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
     const current = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null };
-    if ((current.version ?? 0) > 8) throw new Error('Database schema is newer than this service');
+    if ((current.version ?? 0) > 9) throw new Error('Database schema is newer than this service');
     if (!current.version) this.transaction(() => {
       this.db.exec(migration);
       this.db.prepare('INSERT INTO schema_migrations VALUES (1, ?)').run(new Date().toISOString());
@@ -91,6 +91,14 @@ export class Store {
         INSERT INTO schema_migrations VALUES (8, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
       this.db.prepare('INSERT INTO application_settings VALUES (1,?)').run(JSON.stringify(defaultApplicationSettings));
     });
+    if ((current.version ?? 0) < 9) this.transaction(() => {
+      this.db.exec(`CREATE TABLE dependency_requests (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), run_id TEXT NOT NULL REFERENCES agent_runs(id),
+        status TEXT NOT NULL, body_json TEXT NOT NULL, sha256_digest TEXT NOT NULL, workspace_digest TEXT NOT NULL,
+        feedback TEXT NOT NULL DEFAULT '', log_text TEXT NOT NULL DEFAULT '', exit_code INTEGER,
+        created_at TEXT NOT NULL, decided_at TEXT, finished_at TEXT);
+        INSERT INTO schema_migrations VALUES (9, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
+    });
   }
   applicationSettings(): ApplicationSettings {
     const row = this.db.prepare('SELECT body_json FROM application_settings WHERE id=1').get() as { body_json: string };
@@ -118,6 +126,11 @@ export class Store {
     this.db.prepare('INSERT INTO events(project_id,task_id,type,payload_json,created_at) VALUES (?,?,?,?,?)').run(projectId, taskId, type, JSON.stringify(payload), new Date().toISOString());
   }
   events(after: number) { return this.db.prepare('SELECT * FROM events WHERE sequence > ? ORDER BY sequence LIMIT 500').all(after) as DomainEvent[]; }
+  manualVerifications(taskId?: string): import('../../../../packages/contracts/src/index.js').ManualVerification[] {
+    const rows = (taskId ? this.db.prepare("SELECT sequence,task_id,payload_json,created_at FROM events WHERE type='verification.human_reported' AND task_id=? ORDER BY sequence").all(taskId)
+      : this.db.prepare("SELECT sequence,task_id,payload_json,created_at FROM events WHERE type='verification.human_reported' ORDER BY sequence").all()) as Pick<DomainEvent, 'sequence' | 'task_id' | 'payload_json' | 'created_at'>[];
+    return rows.map(row => ({ ...JSON.parse(row.payload_json), id: row.sequence, task_id: row.task_id, created_at: row.created_at }));
+  }
   snapshot(): Snapshot {
     const events = this.db.prepare('SELECT * FROM (SELECT * FROM events ORDER BY sequence DESC LIMIT 100) ORDER BY sequence').all() as DomainEvent[];
     return {
@@ -134,6 +147,8 @@ export class Store {
       workspaces: this.db.prepare('SELECT * FROM workspaces ORDER BY created_at').all() as Workspace[],
       validations: this.db.prepare('SELECT id,task_id,commit_sha,name,argv_json,exit_code,status,log_text,reason,started_at,finished_at FROM validation_runs ORDER BY started_at').all() as ValidationRun[],
       initializations: this.db.prepare('SELECT * FROM initialization_runs ORDER BY rowid').all() as import('../../../../packages/contracts/src/index.js').InitializationRun[],
+      dependencyRequests: this.db.prepare('SELECT * FROM dependency_requests ORDER BY rowid').all() as import('../../../../packages/contracts/src/index.js').DependencyRequest[],
+      manualVerifications: this.manualVerifications(),
       providers: [],
       events, cursor: events.at(-1)?.sequence ?? 0,
       health: { provider: 'mixed', mode: 'Human-approved implementation in isolated worktrees', service: 'ready' },

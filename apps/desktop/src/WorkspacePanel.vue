@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type { InitializationRun, ValidationRun, Workspace, WorkspaceDetails } from '../../../packages/contracts/src/index';
+import type { InitializationRun, ManualVerification, ValidationRun, Workspace, WorkspaceDetails } from '../../../packages/contracts/src/index';
 import { classifyFailure } from '../../../packages/contracts/src/failures';
 import StatusBadge from './StatusBadge.vue';
-defineProps<{ workspace: Workspace; details: WorkspaceDetails | null; checks: ValidationRun[]; initializations: InitializationRun[]; status: string; busy: boolean; error: string }>();
-const emit = defineEmits<{ inspect: []; open: []; resume: [stage: 'implement' | 'validate' | 'review' | 'initialize']; copy: [text: string]; diff: [file?: string] }>();
+import ManualVerificationPanel from './ManualVerificationPanel.vue';
+defineProps<{ workspace: Workspace; details: WorkspaceDetails | null; checks: ValidationRun[]; initializations: InitializationRun[]; manualChecks?: ManualVerification[]; status: string; busy: boolean; error: string }>();
+const emit = defineEmits<{ inspect: []; open: []; resume: [stage: 'implement' | 'validate' | 'review' | 'initialize']; copy: [text: string]; diff: [file?: string]; recordVerification: [input: { name: string; result: 'passed' | 'failed' | 'not_run'; notes: string }] }>();
 </script>
 <template>
   <section class="workspace-panel">
@@ -14,7 +15,8 @@ const emit = defineEmits<{ inspect: []; open: []; resume: [stage: 'implement' | 
     <UAlert v-if="error" color="error" variant="subtle" :description="error" class="mb-4" />
     <template v-if="details">
       <p class="field-note mb-4"><UIcon :name="details.dirty ? 'i-lucide-circle-dashed' : 'i-lucide-check'" /> {{ details.dirty ? 'Uncommitted changes are preserved in this worktree.' : 'The worktree is clean and committed.' }}</p>
-      <div v-if="['BLOCKED','FAILED','CANCELLED'].includes(status)" class="next-step-card mb-5"><h3>Recover preserved work</h3><p>Continue from the exact HEAD and contents shown by the last inspection. Existing edits stay in the worktree.</p><div class="action-row"><UButton size="sm" :disabled="busy" @click="emit('resume','implement')">Resume implementation</UButton><UButton color="neutral" variant="outline" size="sm" :disabled="busy || details.dirty" @click="emit('resume','validate')">Revalidate &amp; review</UButton><UButton color="neutral" variant="outline" size="sm" :disabled="busy || details.dirty" @click="emit('resume','initialize')">Initialize &amp; revalidate</UButton></div></div>
+      <div v-if="['BLOCKED','FAILED','CANCELLED'].includes(status)" class="next-step-card mb-5"><h3>Recover preserved work</h3><p>Continue from the exact HEAD and contents shown by the last inspection. Existing edits stay in the worktree.</p><p class="field-note">Use Revalidate &amp; review when code is complete and missing evidence has been supplied. Resume implementation is for code changes or newly available verification tools.</p><div class="action-row"><UButton size="sm" :disabled="busy" @click="emit('resume','implement')">Resume implementation</UButton><UButton color="neutral" variant="outline" size="sm" :disabled="busy || details.dirty" @click="emit('resume','validate')">Revalidate &amp; review</UButton><UButton color="neutral" variant="outline" size="sm" :disabled="busy || details.dirty" @click="emit('resume','initialize')">Initialize &amp; revalidate</UButton></div></div>
+      <ManualVerificationPanel v-if="!details.dirty && ['BLOCKED','FAILED','CANCELLED'].includes(status)" :details="details" :reports="manualChecks ?? []" :busy="busy" @record="emit('recordVerification', $event)" />
       <div class="evidence-disclosure"><UButton color="neutral" variant="ghost" trailing-icon="i-lucide-arrow-right" class="disclosure-trigger" @click="emit('diff')">Changed files <span>{{ details.changedFiles.length }}</span></UButton><div class="file-list"><button v-for="file in details.changedFiles" :key="file" @click="emit('diff', file)"><UIcon name="i-lucide-file-code" />{{ file }}</button></div></div>
     </template>
     <div class="section-title mt-7"><h3>Worktree initialization</h3><span class="section-caption">{{ initializations.length }} attempts</span></div>

@@ -12,6 +12,7 @@ export interface RequestFilters {
   priority?: string;
   provider?: string;
   attentionOnly?: boolean;
+  attentionRequestIds?: string[];
 }
 export function isRequestCompleted(task: Pick<Task, 'status'> | undefined): boolean {
   return task?.status === 'ACCEPTED' || task?.status === 'MERGED';
@@ -24,7 +25,7 @@ export function filterRequests(requests: readonly Request[], taskFor: RequestTas
       && (!filters.projectId || request.project_id === filters.projectId)
       && (!filters.priority || filters.priority === 'all' || request.priority === filters.priority)
       && (!filters.provider || filters.provider === 'all' || !!task && JSON.parse(task.provider_policy_json).provider === filters.provider)
-      && (!filters.attentionOnly || !!task && ['PLAN_REVIEW', 'FINAL_REVIEW', 'PLANNING_BLOCKED', 'BLOCKED', 'FAILED'].includes(task.status))
+      && (!filters.attentionOnly || !!task && (['PLAN_REVIEW', 'FINAL_REVIEW', 'PLANNING_BLOCKED', 'BLOCKED', 'FAILED'].includes(task.status) || !!filters.attentionRequestIds?.includes(request.id)))
       && `${request.title} ${request.id} ${issueId(request.id)} REQ-${request.id.slice(0, 5)}`.toLowerCase().includes((filters.query ?? '').toLowerCase());
   });
 }

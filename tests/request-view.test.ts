@@ -23,6 +23,10 @@ const taskFor = (id: string) => taskStatuses[id] ? {
 const ids = (items: Request[]) => items.map(item => item.id);
 const projectName = () => 'Same project name';
 
+test('pending dependency approvals appear in the request attention filter', () => {
+  assert.deepEqual(ids(filterRequests(requests, taskFor, { attentionOnly: true, attentionRequestIds: ['building-b'] })), ['building-b', 'failed']);
+});
+
 test('defaults hide only accepted and merged work, and clearing reveals completed and archived requests', () => {
   assert.deepEqual(ids(filterRequests(requests, taskFor)), ['building-b', 'failed', 'saved', 'cancelled', 'building-a', 'rejected']);
   assert.deepEqual(ids(filterRequests(requests, taskFor, { hideCompleted: false, archive: 'all' })), ids(requests));

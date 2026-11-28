@@ -19,6 +19,7 @@ import { RunPool } from './scheduler/run-pool.js';
 import type { ValidationAdapter } from './checks/validation.js';
 import { usageState } from './agents/codex-usage.js';
 import { childEnvironment, CodexError } from './agents/rpc.js';
+import { redactLog } from './checks/validation.js';
 
 export class FactoryService {
   readonly workflow: Workflow;
@@ -99,6 +100,18 @@ export class FactoryService {
   private execute(command: Command): unknown {
     const now = new Date().toISOString();
     switch (command.type) {
+      case 'task.recordVerification': return this.store.transaction(() => {
+        const task = this.workflow.getTask(command.taskId, command.expectedVersion);
+        if (!['BLOCKED', 'FAILED', 'CANCELLED'].includes(task.status)) fail('INVALID_TRANSITION', 'Record human verification for stopped work awaiting recovery.');
+        if (this.store.db.prepare("SELECT id FROM agent_runs WHERE task_id=? AND status IN ('queued','starting','running','waiting_permission','stopping')").get(task.id)) fail('CONFLICT', 'Wait for the worker to stop before recording manual results.');
+        this.workflow.assertApproved(task);
+        const details = this.builds.workspaces.inspect(task);
+        if (details.dirty || details.currentHead !== command.expectedHead || details.workspaceDigest !== command.expectedWorkspaceDigest) fail('STALE_EVIDENCE', 'Manual results require the inspected clean commit. Refresh the worktree before recording.');
+        this.store.event('verification.human_reported', task.project_id, task.id, { name: redactLog(command.name), result: command.result, notes: redactLog(command.notes), commit_sha: details.currentHead, plan_id: task.approved_plan_revision_id, actor: 'local-human' });
+        this.store.db.prepare('UPDATE tasks SET version=version+1,updated_at=? WHERE id=?').run(now, task.id);
+        return this.workflow.getTask(task.id);
+      });
+      case 'dependency.decide': return this.builds.dependencies.decide(command.requestId, command.digest, command.action, command.feedback ?? '');
       case 'settings.get': return this.store.applicationSettings();
       case 'settings.update': {
         const settings = this.store.transaction(() => {

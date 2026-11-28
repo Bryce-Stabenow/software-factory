@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import type { ExecutionConfig } from '../../../../packages/contracts/src/index.js';
 import { connectPlanningRpc, serverArgs } from '../agents/codex.js';
@@ -9,6 +10,8 @@ import { redact } from '../agents/snapshot.js';
 export interface ValidationInput {
   cwd: string; temporaryDirectory: string; command: ExecutionConfig['validationCommands'][number];
   networkAccess?: boolean;
+  cacheDirectory?: string;
+  workspaceRoot?: string;
   processId: string; signal: AbortSignal; onProcess: (pid: number) => void; onOutput: (log: string) => void;
 }
 export interface ValidationAdapter { run(input: ValidationInput): Promise<{ exitCode: number; log: string }> }
@@ -19,9 +22,10 @@ export const redactLog = (value: string) => redact(value)
 // These failures happen before a check can exercise source. Repairing code cannot
 // provision a missing toolchain, and must not consume the plan's repair budget.
 export function missingValidationDependency(log: string): boolean {
+  if (/Could not locate the bindings file|ERR_DLOPEN_FAILED|compiled against a different Node\.js version/i.test(log)) return true;
   return /(?:(?:^|\n)(?:(?:\/[^\s:]+\/)?(?:sh|bash|zsh|env):[^\n]*(?:not found|No such file or directory)|[^\n:]+: command not found)(?:\r?\n|$)|Cannot find package ['"][^.'"/][^'"\n]*['"]|Cannot find module ['"][^'"\n]*node_modules\/[^'"\n]*['"]|ERR_MODULE_NOT_FOUND[^\n]*package)/i.test(log);
 }
-export const validationSetupMessage = 'A validation command or dependency is missing. Prepare the task worktree (for npm projects, run npm ci --include=dev there), then use Revalidate & review. No code repair was attempted for this setup failure.';
+export const validationSetupMessage = 'A validation command or dependency is missing. Prepare the task worktree with an approved package operation such as npm ci (including install scripts when native addons need them) or Initialize & revalidate, then use Revalidate & review. No code repair was attempted for this setup failure.';
 
 export function validationEnvironmentFailure(log: string): string | null {
   if (missingValidationDependency(log)) return validationSetupMessage;
@@ -64,11 +68,12 @@ export class CodexValidationRunner implements ValidationAdapter {
       signal.throwIfAborted();
       const home = join(input.temporaryDirectory, 'home');
       mkdirSync(home, { recursive: true, mode: 0o700 });
+      if (input.cacheDirectory) mkdirSync(input.cacheDirectory, { recursive: true, mode: 0o700 });
       const result = await rpc.request('command/exec', {
         command: input.command.argv, cwd: input.cwd, processId: input.processId,
         timeoutMs: input.command.timeoutMs, outputBytesCap: 64000, streamStdoutStderr: true,
-        sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.cwd, input.temporaryDirectory], networkAccess: input.networkAccess === true, excludeSlashTmp: true, excludeTmpdirEnvVar: true },
-        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, TMPDIR: input.temporaryDirectory, CI: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', NPM_CONFIG_USERCONFIG: '/dev/null', NPM_CONFIG_CACHE: join(input.temporaryDirectory, 'npm-cache') },
+        sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspaceRoot ?? input.cwd, input.temporaryDirectory, ...(input.cacheDirectory ? [input.cacheDirectory] : [])], networkAccess: input.networkAccess === true, excludeSlashTmp: true, excludeTmpdirEnvVar: true },
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, TMPDIR: input.temporaryDirectory, CI: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', NPM_CONFIG_USERCONFIG: '/dev/null', NPM_CONFIG_CACHE: join(input.cacheDirectory ?? input.temporaryDirectory, 'npm-cache'), ...(input.cacheDirectory ? { CARGO_HOME: join(input.cacheDirectory, 'cargo'), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), '.rustup') } : {}) },
       }, input.command.timeoutMs + 4000);
       signal.throwIfAborted();
       if (!Number.isInteger(result?.exitCode)) throw new CodexError('VALIDATION_FAILED', 'Validation returned no verified exit code.');

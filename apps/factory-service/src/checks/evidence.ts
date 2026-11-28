@@ -6,6 +6,30 @@ import type { WorkspaceManager } from '../git/workspaces.js';
 import { digest, fail, FactoryError } from '../workflows/engine.js';
 import { classifyFailure } from '../../../../packages/contracts/src/failures.js';
 
+export function manualVerificationEvidence(store: Store, task: Task, head: string) {
+  const latest = new Map<string, ReturnType<Store['manualVerifications']>[number] & { status: string }>();
+  for (const report of store.manualVerifications(task.id)) {
+    if (report.plan_id === task.approved_plan_revision_id && report.actor === 'local-human') latest.set(report.name, { ...report, status: report.commit_sha === head ? report.result : 'stale' });
+  }
+  return [...latest.values()];
+}
+
+export function approvedVerificationEvidence(store: Store, taskId: string, head: string) {
+  const rows = store.db.prepare(`SELECT v.id,v.name,v.commit_sha,v.status,v.exit_code,v.log_text,v.argv_json,d.id AS approval_id,d.status AS approval_status,d.body_json,d.sha256_digest
+    FROM validation_runs v JOIN events e ON e.task_id=v.task_id AND e.type='validation.command_started' AND json_extract(e.payload_json,'$.validationId')=v.id
+    JOIN dependency_requests d ON d.id=json_extract(e.payload_json,'$.approvalId') AND d.task_id=v.task_id AND d.run_id=v.run_id
+    JOIN agent_runs r ON r.id=v.run_id JOIN tasks t ON t.id=v.task_id AND r.approved_plan_id=t.approved_plan_revision_id
+    WHERE v.task_id=? AND d.decided_at IS NOT NULL AND json_extract(d.body_json,'$.operation')='verify'
+    ORDER BY v.rowid`).all(taskId) as { id: string; name: string; commit_sha: string; status: string; exit_code: number | null; log_text: string; argv_json: string; approval_id: string; approval_status: string; body_json: string; sha256_digest: string }[];
+  const latest = new Map<string, { id: string; name: string; commitSha: string; status: string; exitCode: number | null; log: string; argv: string[]; approval: { id: string; digest: string; reason: string; directory: string; manager: string; networkAccess: boolean } }>();
+  for (const row of rows) {
+    const body = JSON.parse(row.body_json);
+    if (digest(body) !== row.sha256_digest || JSON.stringify(body.argv) !== row.argv_json || body.networkAccess !== (body.manager === 'npm')) fail('STALE_EVIDENCE', 'Approved verification provenance changed. Request a fresh check.');
+    latest.set(`${body.manager}:${body.directory}`, { id: row.id, name: row.name, commitSha: row.commit_sha, status: row.commit_sha !== head || row.status === 'passed' && row.approval_status !== 'succeeded' ? 'stale' : row.status, exitCode: row.exit_code, log: row.log_text, argv: body.argv, approval: { id: row.approval_id, digest: row.sha256_digest, reason: body.reason, directory: body.directory, manager: body.manager, networkAccess: body.networkAccess } });
+  }
+  return [...latest.values()];
+}
+
 // Reconstruct the complete gate input from authoritative Git and persisted evidence.
 // IDs alone never authorize acceptance: contents, configuration, and HEAD must match.
 export class EvidenceManager {
@@ -36,7 +60,11 @@ export class EvidenceManager {
     const implementations = this.store.db.prepare("SELECT id,stage,summary FROM agent_runs WHERE task_id=? AND stage IN ('implement','repair') AND approved_plan_id=? AND status='succeeded' ORDER BY rowid").all(task.id, plan.id);
     const reviewHistory = this.store.db.prepare('SELECT id,commit_sha,verdict,findings_json,summary FROM reviews WHERE task_id=? ORDER BY rowid').all(task.id);
     const decisions = this.store.db.prepare("SELECT id,action,feedback,commit_sha FROM approvals WHERE task_id=? AND gate='final' AND action='request_changes' ORDER BY rowid").all(task.id);
-    return { ...(initialization ? { repositoryDigest: config.repositoryDigest, initialization: { id: initialization.id, configDigest: initialization.config_digest, results: JSON.parse(initialization.results_json) } } : {}), taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, checks, review: { id: review.id, runId: review.run_id, verdict: review.verdict, findings: JSON.parse(review.findings_json), summary: review.summary }, reviewHistory, implementations, requestedChanges: decisions };
+    const approvedChecks = approvedVerificationEvidence(this.store, task.id, details.currentHead);
+    if (approvedChecks.some(check => check.status !== 'passed' || check.exitCode !== 0)) fail('STALE_EVIDENCE', 'Approved supplemental verification failed or is stale. Resolve it before normal acceptance.');
+    const manualChecks = manualVerificationEvidence(this.store, task, details.currentHead);
+    if (manualChecks.some(check => check.status !== 'passed')) fail('STALE_EVIDENCE', 'Human-reported verification failed, was not run, or is stale. Resolve it before normal acceptance.');
+    return { ...(manualChecks.length ? { manualChecks } : {}), ...(approvedChecks.length ? { approvedChecks } : {}), ...(initialization ? { repositoryDigest: config.repositoryDigest, initialization: { id: initialization.id, configDigest: initialization.config_digest, results: JSON.parse(initialization.results_json) } } : {}), taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, checks, review: { id: review.id, runId: review.run_id, verdict: review.verdict, findings: JSON.parse(review.findings_json), summary: review.summary }, reviewHistory, implementations, requestedChanges: decisions };
   }
   // Override evidence reports failed/missing checks honestly. It relaxes quality
   // gates only; the approved plan, clean commit, complete diff and digest remain bound.
@@ -66,7 +94,9 @@ export class EvidenceManager {
     const blocker = this.store.db.prepare("SELECT payload_json FROM events WHERE task_id=? AND type IN ('build.failed','build.interrupted','evidence.invalidated','build.recovery_required') ORDER BY sequence DESC LIMIT 1").get(task.id) as { payload_json: string } | undefined;
     const pipelineBlocker = blocker ? JSON.parse(blocker.payload_json) : null;
     const initializations = this.store.db.prepare('SELECT id,status,reason,config_digest,results_json,log_text FROM initialization_runs WHERE task_id=? ORDER BY rowid').all(task.id);
-    return { mode: 'override' as const, taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, configurationDigest: digest(JSON.parse(project.config_json)), configurationError, checks, validations, initializations, failures, pipelineBlocker, implementations, review: review ? { id: review.id, verdict: review.verdict, status: review.status, findings: JSON.parse(review.findings_json), summary: review.summary } : null, reviewHistory };
+    const approvedChecks = approvedVerificationEvidence(this.store, task.id, details.currentHead);
+    const manualChecks = manualVerificationEvidence(this.store, task, details.currentHead);
+    return { ...(manualChecks.length ? { manualChecks } : {}), ...(approvedChecks.length ? { approvedChecks } : {}), mode: 'override' as const, taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, configurationDigest: digest(JSON.parse(project.config_json)), configurationError, checks, validations, initializations, failures, pipelineBlocker, implementations, review: review ? { id: review.id, verdict: review.verdict, status: review.status, findings: JSON.parse(review.findings_json), summary: review.summary } : null, reviewHistory };
   }
   create(task: Task, override = false) {
     const body = override ? this.overrideBody(task) : this.body(task), id = randomUUID();

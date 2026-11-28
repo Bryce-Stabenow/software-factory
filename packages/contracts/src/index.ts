@@ -8,8 +8,25 @@ export const planSchema = z.object({
   acceptanceCriteria: z.array(z.string()), testStrategy: z.array(z.string()).min(1), risks: z.array(z.string()),
 });
 export type Plan = z.infer<typeof planSchema>;
-export const implementationSchema = z.object({ summary: z.string().min(1).max(20000), limitations: z.array(z.string().max(4000)).max(100) });
+export const implementationSchema = z.object({ summary: z.string().min(1).max(20000), limitations: z.array(z.string().max(4000)).max(100), blocked: z.boolean().optional() });
 export type ImplementationResult = z.infer<typeof implementationSchema>;
+export const dependencyRequestSchema = z.object({
+  manager: z.enum(['npm', 'cargo']), operation: z.enum(['install', 'resolve', 'verify']),
+  directory: z.string().max(500).default('.'), reason: z.string().trim().min(1).max(4000),
+  runScripts: z.boolean().default(false).describe('Allow npm lifecycle scripts. Cargo verification may execute crate build scripts regardless; this flag applies only to npm.'),
+}).strict().refine(value => value.manager === 'npm' || !value.runScripts, 'runScripts controls npm lifecycle scripts only; Cargo verification may execute crate build scripts.');
+export type DependencyRequestInput = z.infer<typeof dependencyRequestSchema>;
+export interface DependencyRequest {
+  id: string; task_id: string; run_id: string; status: string; body_json: string;
+  sha256_digest: string; workspace_digest: string; feedback: string; log_text: string;
+  exit_code: number | null; created_at: string; decided_at: string | null; finished_at: string | null;
+}
+export interface DependencyRequestBody extends DependencyRequestInput {
+  argv: string[]; networkAccess: boolean; manifests: { path: string; content: string }[];
+}
+export interface DependencyResult { status: string; approved: boolean; feedback: string; exitCode?: number; log?: string; commitSha?: string; validationId?: string }
+export const manualVerificationSchema = z.object({ name: z.string().trim().min(1).max(200), result: z.enum(['passed', 'failed', 'not_run']), notes: z.string().trim().min(1).max(10000) }).strict();
+export interface ManualVerification extends z.infer<typeof manualVerificationSchema> { id: number; task_id: string; commit_sha: string; plan_id: string; actor: 'local-human'; created_at: string }
 export const reviewSchema = z.object({
   commitSha: z.string().regex(/^[a-f0-9]{40,64}$/), verdict: z.enum(['pass', 'changes_requested', 'blocked']),
   summary: z.string().min(1).max(20000),
@@ -57,6 +74,8 @@ export const applicationSettingsSchema = z.object({
 export type ApplicationSettings = z.infer<typeof applicationSettingsSchema>;
 export const defaultApplicationSettings: ApplicationSettings = { workerLimit: 2, maxImplementationAttempts: 2 };
 export const commandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('task.recordVerification'), taskId: id, expectedVersion: version, expectedHead: z.string().regex(/^[a-f0-9]{40,64}$/), expectedWorkspaceDigest: z.string().length(64), ...manualVerificationSchema.shape }),
+  z.object({ type: z.literal('dependency.decide'), requestId: id, digest: z.string().length(64), action: z.enum(['approve', 'deny']), feedback: z.string().max(4000).default('') }),
   z.object({ type: z.literal('snapshot') }),
   z.object({ type: z.literal('settings.get') }),
   z.object({ type: z.literal('settings.update'), settings: applicationSettingsSchema }),
@@ -129,7 +148,7 @@ export interface ProviderUsage {
   groups: ProviderUsageGroup[];
 }
 export interface ProviderHealth { id: 'fake' | 'codex'; available: boolean; authenticated: boolean; message: string; version?: string; models?: { model: string; name: string; isDefault: boolean }[]; usage?: ProviderUsage }
-export interface Snapshot { projects: Project[]; requests: Request[]; requestRevisions: RequestRevision[]; tasks: Task[]; plans: PlanRevision[]; approvals: Approval[]; events: DomainEvent[]; runs: AgentRun[]; questions: Question[]; reviews: Review[]; evidence: EvidenceBundle[]; workspaces: Workspace[]; validations: ValidationRun[]; initializations: InitializationRun[]; providers: ProviderHealth[]; cursor: number; health: { provider: 'mixed'; mode: string; service: string } }
+export interface Snapshot { manualVerifications: ManualVerification[]; dependencyRequests: DependencyRequest[]; projects: Project[]; requests: Request[]; requestRevisions: RequestRevision[]; tasks: Task[]; plans: PlanRevision[]; approvals: Approval[]; events: DomainEvent[]; runs: AgentRun[]; questions: Question[]; reviews: Review[]; evidence: EvidenceBundle[]; workspaces: Workspace[]; validations: ValidationRun[]; initializations: InitializationRun[]; providers: ProviderHealth[]; cursor: number; health: { provider: 'mixed'; mode: string; service: string } }
 export type ErrorCode = 'INVALID_TRANSITION' | 'STALE_VERSION' | 'APPROVAL_REQUIRED' | 'STALE_PLAN_REVISION' | 'STALE_EVIDENCE' | 'NOT_FOUND' | 'INVALID_INPUT' | 'PROJECT_INVALID' | 'WORKSPACE_CONFLICT' | 'POLICY_DENIED' | 'REPAIR_LIMIT' | 'CONFLICT' | 'INTERNAL_ERROR';
 export type Response<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: ErrorCode; message: string } };
 

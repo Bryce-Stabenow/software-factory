@@ -10,9 +10,16 @@ lines.on('line', line => {
   if (frame.method === 'initialize') send({ id: frame.id, result: { userAgent: 'validation-fixture' } });
   if (frame.method === 'config/read') send({ id: frame.id, result: { config: { mcp_servers: {}, features: {} } } });
   if (frame.method === 'command/exec') {
-    assert.equal(frame.params.sandboxPolicy.type, 'workspaceWrite'); assert.equal(frame.params.sandboxPolicy.networkAccess, mode === 'initialization');
+    assert.equal(frame.params.sandboxPolicy.type, 'workspaceWrite'); assert.equal(frame.params.sandboxPolicy.networkAccess, mode === 'initialization' || mode === 'dependency');
     assert.equal(frame.params.sandboxPolicy.excludeSlashTmp, true); assert.equal(frame.params.sandboxPolicy.excludeTmpdirEnvVar, true);
-    assert.equal(frame.params.sandboxPolicy.writableRoots.length, 2); assert.equal(frame.params.sandboxPolicy.writableRoots[0], frame.params.cwd);
+    const cached = mode === 'dependency' || mode === 'cached-verification';
+    assert.equal(frame.params.sandboxPolicy.writableRoots.length, cached ? 3 : 2);
+    if (cached) {
+      assert.equal(frame.params.cwd, frame.params.sandboxPolicy.writableRoots[0] + '/subdir');
+      assert.equal(frame.params.env.CARGO_HOME, frame.params.sandboxPolicy.writableRoots[2] + '/cargo');
+      assert.equal(frame.params.env.NPM_CONFIG_CACHE, frame.params.sandboxPolicy.writableRoots[2] + '/npm-cache');
+      assert.ok(frame.params.env.RUSTUP_HOME);
+    } else assert.equal(frame.params.sandboxPolicy.writableRoots[0], frame.params.cwd);
     assert.equal(frame.params.env.OPENAI_API_KEY, undefined); assert.equal(frame.params.streamStdoutStderr, true);
     commandId = frame.id; processId = frame.params.processId;
     if (mode === 'permission') { send({ id: 'unexpected-permission', method: 'item/commandExecution/requestApproval', params: {} }); return; }

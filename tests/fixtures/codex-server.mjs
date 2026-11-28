@@ -9,6 +9,16 @@ trace({ pid: process.pid });
 process.on('exit', () => trace({ exited: true }));
 const usageFixture = JSON.parse(readFileSync(new URL('./codex-usage.json', import.meta.url), 'utf8'));
 const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
+const assertStrictSchema = schema => {
+  if (!schema || typeof schema !== 'object') return;
+  if (schema.type === 'object') {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual([...(schema.required ?? [])].sort(), Object.keys(schema.properties ?? {}).sort(), 'Provider output schemas must require every property');
+    Object.values(schema.properties ?? {}).forEach(assertStrictSchema);
+  }
+  if (schema.items) assertStrictSchema(schema.items);
+  for (const key of ['anyOf', 'allOf', 'oneOf']) schema[key]?.forEach(assertStrictSchema);
+};
 const threadId = 'fixture-thread';
 const turnId = 'fixture-turn';
 let prompt = '';
@@ -16,12 +26,15 @@ let reviewing = false;
 let implementing = false;
 let cwd;
 let verificationAvailable = false;
+let dependencyAvailable = false;
+let dependencyDigest;
+let dependencyDecisionSeen = false;
 const plan = () => ({ summary: 'Add a formal greeting', assumptions: ['Existing behavior stays the default'], questions: mode === 'questions' && prompt.includes('Clarification answers: []') ? ['Should the formal prefix be configurable?'] : [], steps: ['Update greeting.ts', 'Add coverage'], affectedAreas: ['greeting.ts'], acceptanceCriteria: ['The old call still works'], testStrategy: ['Add unit tests'], risks: ['Tests have not run'] });
 const complete = () => {
   if (mode === 'hang' || mode === 'permission') return;
-  const text = mode === 'invalid' ? '{invalid' : JSON.stringify(implementing ? { summary: 'Updated greeting through the worktree tool', limitations: [] } : reviewing ? { commitSha: 'a'.repeat(40), verdict: 'pass', summary: 'Independent fixture review', findings: [] } : plan());
+  const text = mode === 'invalid' ? '{invalid' : JSON.stringify(implementing ? { summary: 'Updated greeting through the worktree tool', limitations: [], blocked: ['implementation-blocked', 'dependency-concurrent-denied', 'dependency-verify-denied'].includes(mode) } : reviewing ? { commitSha: 'a'.repeat(40), verdict: 'pass', summary: 'Independent fixture review', findings: [] } : plan());
   send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'message', type: 'agentMessage', text } } });
-  send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: mode === 'failed' ? 'failed' : 'completed', items: [], error: mode === 'failed' ? { message: '[REDACTED]' } : null } } });
+  send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: ['failed', 'schema-rejected'].includes(mode) ? 'failed' : 'completed', items: [], error: mode === 'schema-rejected' ? { message: 'Invalid schema for response_format: required must include every key in properties. Missing blocked. invalid_json_schema' } : mode === 'failed' ? { message: '[REDACTED]' } : null } } });
 };
 const lines = createInterface({ input: process.stdin });
 lines.on('line', line => {
@@ -49,15 +62,37 @@ lines.on('line', line => {
     else complete();
     return;
   }
+  if (!frame.method && frame.id === 'dependency-request') {
+    assert.equal(frame.result.success, true);
+    const result = JSON.parse(frame.result.contentItems[0].text);
+    assert.equal(result.approved, ['dependency-install', 'dependency-concurrent'].includes(mode));
+    if (!['dependency-concurrent-denied', 'dependency-verify-denied'].includes(mode)) assert.equal(result.feedback, 'Decision from user');
+    dependencyDecisionSeen = true;
+    if (mode === 'dependency-verify-denied') { complete(); return; }
+    if (mode.startsWith('dependency-concurrent')) return;
+    send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: dependencyDigest } } });
+    return;
+  }
+  if (!frame.method && frame.id === 'queued-read') {
+    assert.equal(frame.result.success, true);
+    assert.equal(dependencyDecisionSeen, true, 'Queued reads must wait for the dependency decision');
+    if (mode === 'dependency-concurrent-denied') { complete(); return; }
+    send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: JSON.parse(frame.result.contentItems[0].text).digest } } });
+    return;
+  }
   if (!frame.method && frame.id === 'write-request') {
     assert.equal(frame.result.success, true);
-    if (verificationAvailable && mode !== 'verification-skip') send({ id: 'verification-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'run_verification', arguments: mode === 'verification-args' ? { command: ['sh', '-c', 'do not run'] } : {} } });
+    if (verificationAvailable && !['verification-skip', 'implementation-blocked'].includes(mode)) send({ id: 'verification-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'run_verification', arguments: mode === 'verification-args' ? { command: ['sh', '-c', 'do not run'] } : {} } });
     else complete();
     return;
   }
   if (!frame.method && frame.id === 'read-request') {
     assert.equal(frame.result.success, true); assert.match(frame.result.contentItems[0].text, /greet/);
-    if (implementing) send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: JSON.parse(frame.result.contentItems[0].text).digest } } });
+    if (dependencyAvailable) {
+      dependencyDigest = JSON.parse(frame.result.contentItems[0].text).digest;
+      send({ id: 'dependency-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'request_dependency_install', arguments: { manager: 'npm', operation: mode === 'dependency-verify-denied' ? 'verify' : 'install', directory: '.', reason: 'Prepare declared dependencies', runScripts: false } } });
+      if (mode.startsWith('dependency-concurrent')) send({ id: 'queued-read', method: 'item/tool/call', params: { threadId, turnId, tool: 'read_repository_file', arguments: { path: 'greeting.ts' } } });
+    } else if (implementing) send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: JSON.parse(frame.result.contentItems[0].text).digest } } });
     else complete();
     return;
   }
@@ -66,14 +101,17 @@ lines.on('line', line => {
   if (frame.method === 'model/list') send({ id: frame.id, result: { data: [{ model: 'fixture-model', displayName: 'Fixture model', isDefault: true }] } });
   if (frame.method === 'config/read') send({ id: frame.id, result: { config: { features: { shell_tool: mode === 'unsafe-config' }, mcp_servers: mode === 'inherited-mcp' ? { fixture: { enabled: process.argv.includes('mcp_servers.fixture.enabled=false') ? false : true } } : {} } } });
   if (frame.method === 'thread/start') {
+    frame.params.dynamicTools.forEach(tool => assertStrictSchema(tool.inputSchema));
+    dependencyAvailable = frame.params.dynamicTools.some(tool => tool.name === 'request_dependency_install');
     verificationAvailable = frame.params.dynamicTools.some(tool => tool.name === 'run_verification');
     implementing = frame.params.dynamicTools.some(tool => tool.name === 'write_repository_file'); cwd = frame.params.cwd;
     assert.equal(frame.params.sandbox, implementing ? 'workspace-write' : 'read-only'); assert.equal(frame.params.approvalPolicy, 'never'); assert.equal(frame.params.ephemeral, true);
-    assert.deepEqual(frame.params.dynamicTools.map(tool => tool.name), implementing ? ['list_repository_files', 'read_repository_file', 'write_repository_file', 'delete_repository_file', ...(verificationAvailable ? ['run_verification'] : [])] : ['list_repository_files', 'read_repository_file']);
+    assert.deepEqual(frame.params.dynamicTools.map(tool => tool.name), implementing ? ['list_repository_files', 'read_repository_file', 'write_repository_file', 'delete_repository_file', ...(verificationAvailable ? ['run_verification'] : []), ...(dependencyAvailable ? ['request_dependency_install'] : [])] : ['list_repository_files', 'read_repository_file']);
     if (implementing) assert.deepEqual(frame.params.config, { sandbox_workspace_write: { writable_roots: [cwd], network_access: false, exclude_slash_tmp: true, exclude_tmpdir_env_var: true } });
     send({ id: frame.id, result: { thread: { id: threadId }, approvalPolicy: 'never', sandbox: { type: mode === 'unsafe' ? 'dangerFullAccess' : implementing ? 'workspaceWrite' : 'readOnly', networkAccess: mode === 'unsafe-network', ...(implementing ? { writableRoots: mode === 'unsafe-roots' ? [cwd, '/'] : mode === 'implicit-cwd' ? [] : [cwd], excludeSlashTmp: mode !== 'unsafe-tmp', excludeTmpdirEnvVar: true } : {}) } } });
   }
   if (frame.method === 'turn/start') {
+    assertStrictSchema(frame.params.outputSchema);
     assert.deepEqual(frame.params.sandboxPolicy, implementing ? { type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } : { type: 'readOnly', networkAccess: false }); reviewing = !!frame.params.outputSchema.properties.verdict; if (!reviewing && !implementing) assert.ok(frame.params.outputSchema.properties.questions); else if (reviewing) assert.match(frame.params.input[0].text, /Review commit/);
     prompt = frame.params.input[0].text;
     if (mode === 'exit') { process.exit(0); return; }

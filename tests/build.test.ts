@@ -82,6 +82,217 @@ async function setup(t: { after: (fn: () => unknown) => void }, options: { hang?
 }
 const waitFor = async (predicate: () => boolean) => { for (let attempt = 0; !predicate() && attempt < 200; attempt++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(predicate(), 'Expected worker state was not reached'); };
 
+for (const result of ['passed', 'failed', 'not_run', 'stale'] as const) test(`human verification ${result} is recorded without rerunning implementation and enforced at acceptance`, async t => {
+  let reviewPrompt = '';
+  const h = await setup(t, { commands: [], reviewer: { async review(input) { reviewPrompt = input.prompt; return { commitSha: input.commitSha, verdict: 'pass', summary: 'Fixture review', findings: [] }; } } });
+  h.approve(await h.makeTask()); await h.service.builds.idle();
+  let task = h.snapshot().tasks[0];
+  const details = h.call<WorkspaceDetails>({ type: 'workspace.inspect', taskId: task.id });
+  const report = { type: 'task.recordVerification' as const, taskId: task.id, expectedVersion: task.version, expectedHead: details.currentHead, expectedWorkspaceDigest: details.workspaceDigest, name: 'Packaged native exercise', result: result === 'stale' ? 'passed' as const : result, notes: 'Disposable fixture: checked permission states and unfocused delivery.' };
+  assert.equal(h.service.dispatch({ ...report, expectedHead: '0'.repeat(40) }).ok, false);
+  assert.equal(h.snapshot().manualVerifications.length, 0);
+  h.call(report);
+  assert.equal(h.snapshot().manualVerifications[0].actor, 'local-human');
+  assert.equal(h.snapshot().tasks[0].status, 'BLOCKED', 'Recording must not accept or restart the task');
+  task = h.snapshot().tasks[0];
+  if (result === 'stale') {
+    writeFileSync(join(details.path, 'greeting.cjs'), implemented + '// changed after the human exercise\n');
+    await h.service.builds.workspaces.commit(task, h.snapshot().workspaces[0], ['greeting.cjs']);
+  }
+  h.configure([check]);
+  h.resume(h.snapshot().tasks[0], 'validate'); await h.service.builds.idle();
+  const state = h.snapshot();
+  assert.equal(h.implementationCalls, 1, 'Manual verification recovery must not rerun the builder');
+  assert.match(reviewPrompt, /local-human observations/); assert.match(reviewPrompt, /checked permission states/);
+  if (result === 'passed') {
+    assert.equal(state.tasks[0].status, 'FINAL_REVIEW', state.tasks[0].reason ?? '');
+    const evidence = JSON.parse(state.evidence.at(-1)!.body_json);
+    assert.equal(evidence.manualChecks[0].status, 'passed');
+    assert.equal(evidence.manualChecks[0].commit_sha, details.currentHead);
+    assert.equal(evidence.manualChecks[0].actor, 'local-human');
+  } else {
+    assert.equal(state.tasks[0].status, 'BLOCKED'); assert.equal(state.evidence.length, 0);
+    assert.match(state.tasks[0].reason ?? '', /Human-reported verification failed, was not run, or is stale/);
+  }
+});
+
+test('native npm setup failures return to the builder so it can request approved lifecycle scripts', async t => {
+  let checks = 0;
+  const h = await setup(t, {
+    implementer: { async implement(input) {
+      const files = new WorkspaceFiles(input.cwd, input.guard);
+      files.call('write_repository_file', { path: 'package.json', content: '{"name":"fixture","version":"1.0.0"}', expectedDigest: null });
+      const missing = await input.runVerification!();
+      assert.equal(missing.passed, false); assert.match(missing.message ?? '', /npm ci/);
+      const repaired = await input.requestDependencies!({ manager: 'npm', operation: 'verify', directory: '.', reason: 'Native addon install scripts are required.', runScripts: true });
+      assert.equal(repaired.status, 'succeeded');
+      assert.equal((await input.runVerification!()).passed, true);
+      return { summary: 'Native setup resolved through approval', limitations: [], touchedPaths: files.touched() };
+    } },
+    validator: { async run(input) {
+      if (input.command.name.startsWith('Approved')) {
+        assert.equal(input.networkAccess, true); assert.ok(input.command.argv.includes('--ignore-scripts=false'));
+        return { exitCode: 0, log: 'Native addon installed' };
+      }
+      return ++checks === 1 ? { exitCode: 1, log: 'Error: Could not locate the bindings file.' } : { exitCode: 0, log: 'Tests pass' };
+    } },
+  });
+  h.approve(await h.makeTask());
+  await waitFor(() => h.snapshot().dependencyRequests.some(request => request.status === 'pending'));
+  const request = h.snapshot().dependencyRequests[0];
+  assert.equal(JSON.parse(request.body_json).runScripts, true);
+  h.call({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'approve' });
+  await h.service.builds.idle();
+  assert.equal(h.snapshot().tasks[0].status, 'FINAL_REVIEW', h.snapshot().tasks[0].reason ?? '');
+  assert.equal(h.snapshot().runs.filter(run => run.stage === 'repair').length, 0);
+});
+
+for (const manager of ['npm', 'cargo'] as const) for (const outcome of ['passed', 'failed', 'later edit'] as const) test(`approved ${manager} verification captures commit evidence and enforces ${outcome}`, async t => {
+  let verificationCalls = 0;
+  const h = await setup(t, {
+    implementer: { async implement(input) {
+      const files = new WorkspaceFiles(input.cwd, input.guard);
+      const manifest = manager === 'npm' ? 'package.json' : 'native/Cargo.toml';
+      files.call('write_repository_file', { path: manifest, content: manager === 'npm' ? '{"name":"fixture","version":"1.0.0"}' : '[package]\nname="fixture"\nversion="1.0.0"\n', expectedDigest: null });
+      const result = await input.requestDependencies!({ manager, operation: 'verify', directory: manager === 'npm' ? '.' : 'native', reason: 'Capture the missing clean or native check.', runScripts: false });
+      assert.equal(result.approved, true); assert.equal(result.status, outcome === 'failed' ? 'failed' : 'succeeded');
+      assert.match(result.commitSha!, /^[a-f0-9]{40}$/); assert.ok(result.validationId);
+      if (outcome === 'later edit') {
+        const before = JSON.parse(files.call('read_repository_file', { path: 'greeting.cjs' }));
+        files.call('write_repository_file', { path: 'greeting.cjs', content: implemented, expectedDigest: before.digest });
+      }
+      assert.equal((await input.runVerification!()).passed, true);
+      return { summary: 'Verification fixtures', limitations: [], touchedPaths: files.touched() };
+    } },
+    validator: { async run(input) {
+      if (input.command.name.startsWith('Approved')) {
+        verificationCalls++;
+        assert.equal(input.networkAccess, manager === 'npm');
+        assert.deepEqual(input.command.argv, manager === 'npm' ? ['npm', 'ci', '--include=dev', '--no-audit', '--no-fund', '--ignore-scripts'] : ['cargo', 'check', '--locked', '--offline']);
+        if (manager === 'cargo') { assert.ok(input.cwd.endsWith('/native')); assert.equal(input.workspaceRoot, input.cwd.slice(0, -7)); }
+        return { exitCode: outcome === 'failed' ? 7 : 0, log: outcome === 'failed' ? 'Native check failed' : 'Approved check passed' };
+      }
+      return { exitCode: 0, log: 'Configured checks passed' };
+    } },
+  });
+  h.approve(await h.makeTask());
+  await waitFor(() => h.snapshot().dependencyRequests.some(row => row.status === 'pending'));
+  const request = h.snapshot().dependencyRequests[0];
+  assert.equal(verificationCalls, 0);
+  h.call({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'approve' });
+  await h.service.builds.idle();
+  const state = h.snapshot(), check = state.validations.find(check => check.name.startsWith('Approved'))!;
+  assert.equal(verificationCalls, 1);
+  if (outcome === 'passed') {
+    assert.equal(state.tasks[0].status, 'FINAL_REVIEW', state.tasks[0].reason ?? '');
+    assert.equal(check.status, 'passed'); assert.equal(check.commit_sha, state.workspaces[0].head_sha);
+    const body = JSON.parse(state.evidence.at(-1)!.body_json);
+    assert.equal(body.approvedChecks.length, 1); assert.equal(body.approvedChecks[0].approval.id, request.id);
+    h.store.db.prepare("UPDATE dependency_requests SET status='interrupted' WHERE id=?").run(request.id);
+    assert.throws(() => h.service.builds.evidence.verify(state.tasks[0]), /supplemental verification failed or is stale/);
+    h.store.db.prepare("UPDATE dependency_requests SET status='succeeded' WHERE id=?").run(request.id);
+    // The input approved by the user must still match the captured command.
+    h.store.db.prepare('UPDATE dependency_requests SET body_json=? WHERE id=?').run(JSON.stringify({ ...JSON.parse(request.body_json), argv: ['unexpected'] }), request.id);
+    assert.throws(() => h.service.builds.evidence.verify(state.tasks[0]), /provenance/);
+  } else {
+    assert.equal(state.tasks[0].status, 'BLOCKED'); assert.equal(state.evidence.length, 0);
+    assert.equal(check.status, outcome === 'failed' ? 'failed' : 'stale');
+    assert.match(state.tasks[0].reason ?? '', /supplemental verification failed or is stale/);
+  }
+});
+
+for (const manager of ['npm', 'cargo'] as const) test(`dependency approval pauses the builder, prepares ${manager} dependencies, then verifies generated lockfiles`, async t => {
+  let installs = 0, resumed = false;
+  const manifest = manager === 'npm' ? 'package.json' : 'Cargo.toml';
+  const lock = manager === 'npm' ? 'package-lock.json' : 'Cargo.lock';
+  const h = await setup(t, {
+    implementer: { async implement(input) {
+      const files = new WorkspaceFiles(input.cwd, input.guard);
+      files.call('write_repository_file', { path: manifest, expectedDigest: null, content: manager === 'npm' ? '{"dependencies":{"example-package":"1.0.0"}}' : '[dependencies]\nexample = "1"\n' });
+      const result = await input.requestDependencies!({ manager, operation: 'install', directory: '.', reason: 'Resolve the new declared dependency and regenerate its lockfile.', runScripts: false });
+      assert.equal(result.approved, true); assert.equal(result.status, 'succeeded'); assert.equal(result.feedback, 'Use the declared dependency.');
+      assert.match(result.log!, /prepared/); resumed = true;
+      assert.ok(existsSync(join(input.cwd, lock)));
+      assert.equal((await input.runVerification!()).passed, true);
+      return { summary: 'Dependencies prepared and verified', limitations: [], touchedPaths: files.touched() };
+    } },
+    validator: { async run(input) {
+      if (input.command.name === 'Approved dependency preparation') {
+        installs++; assert.equal(input.networkAccess, true); assert.ok(input.cacheDirectory?.endsWith(h.snapshot().tasks[0].id));
+        assert.deepEqual(input.command.argv, manager === 'npm' ? ['npm', 'install', '--include=dev', '--no-audit', '--no-fund', '--ignore-scripts'] : ['cargo', 'fetch']);
+        writeFileSync(join(input.cwd, lock), 'prepared dependency metadata\n');
+        return { exitCode: 0, log: 'prepared\nTOKEN=private-package-token\n' };
+      }
+      assert.equal(input.networkAccess, undefined); assert.ok(input.cacheDirectory);
+      return { exitCode: 0, log: 'checks passed' };
+    } },
+  });
+  h.approve(await h.makeTask());
+  await waitFor(() => h.snapshot().dependencyRequests.some(request => request.status === 'pending'));
+  assert.equal(installs, 0); assert.equal(resumed, false);
+  const request = h.snapshot().dependencyRequests[0], body = JSON.parse(request.body_json);
+  assert.equal(h.snapshot().runs.at(-1)?.status, 'waiting_permission');
+  assert.ok(body.manifests.some((item: { path: string }) => item.path === manifest));
+  const bad = h.service.dispatch({ type: 'dependency.decide', requestId: request.id, digest: '0'.repeat(64), action: 'approve' });
+  assert.equal(bad.ok, false); assert.equal(installs, 0);
+  h.call({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'approve', feedback: 'Use the declared dependency.' });
+  await h.service.builds.idle();
+  const snapshot = h.snapshot();
+  assert.equal(snapshot.tasks[0].status, 'FINAL_REVIEW', snapshot.tasks[0].reason ?? '');
+  assert.equal(installs, 1); assert.equal(resumed, true); assert.equal(snapshot.dependencyRequests[0].status, 'succeeded');
+  assert.doesNotMatch(JSON.stringify(snapshot.dependencyRequests), /private-package-token/);
+  assert.match(git(snapshot.workspaces[0].path, ['show', 'HEAD:' + lock]), /prepared/);
+  assert.equal(h.service.dispatch({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'approve' }).ok, false);
+});
+
+for (const directory of ['../outside', '/private/tmp', 'linked']) test(`dependency requests reject worktree path escapes: ${directory}`, async t => {
+  let commands = 0;
+  const h = await setup(t, {
+    implementer: { async implement(input) {
+      const files = new WorkspaceFiles(input.cwd, input.guard);
+      files.call('write_repository_file', { path: 'package.json', content: '{}', expectedDigest: null });
+      if (directory === 'linked') symlinkSync(input.cwd, join(input.cwd, 'linked'));
+      await input.requestDependencies!({ manager: 'npm', operation: 'install', directory, reason: 'Invalid path fixture', runScripts: false });
+      assert.fail('An escaping dependency request must be rejected');
+    } },
+    validator: { async run() { commands++; return { exitCode: 0, log: '' }; } },
+  });
+  h.approve(await h.makeTask()); await h.service.builds.idle();
+  assert.equal(commands, 0); assert.equal(h.snapshot().dependencyRequests.length, 0);
+  assert.equal(h.snapshot().tasks[0].status, 'BLOCKED');
+});
+
+for (const decision of ['deny', 'stale', 'cancel', 'restart'] as const) test(`dependency request ${decision} cannot execute packages or replay permission`, async t => {
+  let commands = 0, feedback = '';
+  const h = await setup(t, {
+    implementer: { async implement(input) {
+      const files = new WorkspaceFiles(input.cwd, input.guard);
+      files.call('write_repository_file', { path: 'package.json', content: '{"dependencies":{"example-package":"1.0.0"}}', expectedDigest: null });
+      const result = await input.requestDependencies!({ manager: 'npm', operation: 'resolve', directory: '.', reason: 'Resolve dependencies.', runScripts: false });
+      assert.equal(result.approved, false); feedback = result.feedback;
+      return { summary: 'Installation was not authorized', blocked: true, limitations: [feedback], touchedPaths: files.touched() };
+    } },
+    validator: { async run() { commands++; return { exitCode: 0, log: 'fixture checks' }; } },
+  });
+  h.approve(await h.makeTask());
+  await waitFor(() => h.snapshot().dependencyRequests.some(request => request.status === 'pending'));
+  const request = h.snapshot().dependencyRequests[0], task = h.snapshot().tasks[0];
+  if (decision === 'deny') h.call({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'deny', feedback: 'Use the existing library.' });
+  else if (decision === 'stale') {
+    writeFileSync(join(h.snapshot().workspaces[0].path, 'package.json'), '{"dependencies":{"changed":"2"}}');
+    const result = h.service.dispatch({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'approve' });
+    assert.equal(result.ok, false); if (!result.ok) assert.equal(result.error.code, 'STALE_EVIDENCE');
+  } else if (decision === 'cancel') h.call({ type: 'task.cancel', taskId: task.id, expectedVersion: task.version, reason: 'Cancel pending installation' });
+  else await h.restart();
+  await h.service.builds.idle();
+  const row = h.snapshot().dependencyRequests[0];
+  assert.notEqual(row.status, 'pending'); assert.notEqual(row.status, 'approved'); assert.notEqual(row.status, 'succeeded');
+  if (decision === 'deny') assert.equal(feedback, 'Use the existing library.');
+  assert.equal(h.snapshot().events.filter(event => event.type === 'dependency.completed').length, 0);
+  assert.equal(commands, 0); assert.equal(h.snapshot().reviews.length, 0);
+  assert.equal(h.service.dispatch({ type: 'dependency.decide', requestId: request.id, digest: request.sha256_digest, action: 'approve' }).ok, false);
+});
+
 test('approved plan builds in its own worktree, commits, and validates the exact HEAD', async t => {
   const h = await setup(t); const task = await h.makeTask();
   assert.equal(h.snapshot().workspaces.length, 0); h.approve(task); await h.service.builds.idle();
@@ -336,7 +547,7 @@ for (const kind of ['no writes', 'identical write', 'reverted write'] as const) 
     assert.ok(!snapshot.events.some(event => event.type === 'implementation.completed'));
   });
 }
-test('an empty repair fails without validating unchanged code again', async t => {
+for (const verified of [false, true, 'reverted commits'] as const) test(`an empty repair stops before another review even with passing verification: ${verified}`, async t => {
   let calls = 0;
   const implementer: ImplementationAdapter = { async implement(input) {
     const tools = new WorkspaceFiles(input.cwd, input.guard);
@@ -344,13 +555,21 @@ test('an empty repair fails without validating unchanged code again', async t =>
       const before = JSON.parse(tools.call('read_repository_file', { path: 'greeting.cjs' }));
       tools.call('write_repository_file', { path: 'greeting.cjs', content: implemented, expectedDigest: before.digest });
     }
+    if (calls === 2 && verified === 'reverted commits') {
+      const before = JSON.parse(tools.call('read_repository_file', { path: 'greeting.cjs' }));
+      tools.call('write_repository_file', { path: 'greeting.cjs', content: implemented + '// temporary repair\n', expectedDigest: before.digest });
+      assert.equal((await input.runVerification!()).passed, true);
+      const current = JSON.parse(tools.call('read_repository_file', { path: 'greeting.cjs' }));
+      tools.call('write_repository_file', { path: 'greeting.cjs', content: implemented, expectedDigest: current.digest });
+    }
+    if (verified) assert.equal((await input.runVerification!()).passed, true);
     return { summary: calls === 1 ? 'Implemented' : 'Unable to repair', limitations: [], touchedPaths: tools.touched() };
   } };
   const reviewer: ReviewAdapter = { async review(input) { return { commitSha: input.commitSha, verdict: 'changes_requested', summary: 'Still defective', findings: [finding] }; } };
   const h = await setup(t, { implementer, reviewer }); h.approve(await h.makeTask()); await h.service.builds.idle();
   const snapshot = h.snapshot();
   assert.equal(snapshot.tasks[0].status, 'BLOCKED'); assert.match(snapshot.tasks[0].reason!, /Repair produced no code changes/);
-  assert.equal(snapshot.validations.length, 1); assert.equal(snapshot.reviews.length, 1); assert.equal(snapshot.evidence.length, 0);
+  assert.equal(snapshot.validations.length, verified === 'reverted commits' ? 3 : verified ? 2 : 1); assert.equal(snapshot.reviews.length, 1); assert.equal(snapshot.evidence.length, 0);
   const repairs = snapshot.runs.filter(run => run.stage === 'repair');
   assert.equal(repairs.length, 1); assert.equal(repairs[0].status, 'failed'); assert.equal(repairs[0].error_code, 'INVALID_IMPLEMENTATION');
 });

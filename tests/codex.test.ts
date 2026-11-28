@@ -8,9 +8,87 @@ import { CodexImplementer, CodexReviewer, CodexPlanner } from '../apps/factory-s
 import { createPlanningSnapshot, SnapshotReader, snapshotDigest } from '../apps/factory-service/src/agents/snapshot.js';
 import { Store } from '../apps/factory-service/src/persistence/store.js';
 import { FactoryService } from '../apps/factory-service/src/service.js';
+import { ActiveDeadline } from '../apps/factory-service/src/agents/active-deadline.js';
 import type { Command, Snapshot, Task } from '../packages/contracts/src/index.js';
 
 const fixture = resolve('tests/fixtures/codex-server.mjs');
+for (const cancel of [false, true]) test(`overlapping tools wait behind a dependency approval without aborting: cancellation ${cancel}`, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-queued-approval-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main', directory], { stdio: 'ignore' });
+  const path = join(directory, 'greeting.ts'), original = 'export const greet = (name: string) => name;\n';
+  writeFileSync(path, original);
+  const controller = new AbortController();
+  let ready!: () => void, approve!: () => void, reads = 0;
+  const requested = new Promise<void>(resolve => { ready = resolve; });
+  const implementer = new CodexImplementer(process.execPath, [fixture, 'dependency-concurrent'], 5000);
+  const running = implementer.implement({ cwd: directory, guard() { reads++; }, prompt: 'Request dependency preparation', signal: controller.signal, onEvent() {},
+    async requestDependencies(_input, signal) {
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(signal?.reason);
+        approve = () => { signal?.removeEventListener('abort', abort); resolve(); };
+        signal?.addEventListener('abort', abort, { once: true });
+        ready();
+      });
+      return { status: 'succeeded', approved: true, feedback: 'Decision from user' };
+    },
+    async runVerification() { return { passed: true, checks: [] }; },
+  });
+  void running.catch(() => {});
+  await requested;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(reads, 1, 'The queued read must not run during approval');
+  assert.equal(readFileSync(path, 'utf8'), original);
+  if (cancel) {
+    controller.abort();
+    await assert.rejects(running, (error: unknown) => (error as { code: string }).code === 'CANCELLED');
+    assert.equal(reads, 1); assert.equal(readFileSync(path, 'utf8'), original);
+  } else {
+    approve();
+    assert.equal((await running).blocked, false);
+    assert.ok(reads > 1); assert.match(readFileSync(path, 'utf8'), /Hello/);
+  }
+});
+test('human approval time does not consume the active implementation deadline', async () => {
+  const deadline = new ActiveDeadline(50);
+  try {
+    deadline.pause();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(deadline.signal.aborted, false);
+    deadline.resume();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(deadline.signal.aborted, true);
+    assert.equal(deadline.signal.reason.name, 'TimeoutError');
+  } finally { deadline.dispose(); }
+});
+test('blocked builder responses preserve the limitation without requiring verification', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-blocked-schema-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main', directory], { stdio: 'ignore' });
+  writeFileSync(join(directory, 'greeting.ts'), 'export const greet = (name: string) => name;\n');
+  const implementer = new CodexImplementer(process.execPath, [fixture, 'implementation-blocked'], 2000);
+  const result = await implementer.implement({ cwd: directory, guard() {}, prompt: 'Report the blocker', signal: new AbortController().signal, onEvent() {},
+    async runVerification() { assert.fail('An explicitly blocked turn must stop without requiring another verification run'); },
+  });
+  assert.equal(result.blocked, true);
+});
+for (const mode of ['dependency-install', 'dependency-denied']) test(`builder receives the dependency decision in its current RPC session: ${mode}`, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-dependency-rpc-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main', directory], { stdio: 'ignore' });
+  writeFileSync(join(directory, 'greeting.ts'), 'export const greet = (name: string) => name;\n');
+  let requested = 0, checks = 0;
+  const implementer = new CodexImplementer(process.execPath, [fixture, mode], 2000);
+  await implementer.implement({ cwd: directory, guard() {}, prompt: 'Implement greeting', signal: new AbortController().signal, onEvent() {},
+    async requestDependencies(request) {
+      requested++; assert.equal(request.manager, 'npm');
+      return { status: mode === 'dependency-install' ? 'succeeded' : 'denied', approved: mode === 'dependency-install', feedback: 'Decision from user', exitCode: 0, log: 'fixture prepared' };
+    },
+    async runVerification() { checks++; return { passed: true, checks: [] }; },
+  });
+  assert.equal(requested, 1); assert.equal(checks, 1);
+  assert.match(readFileSync(join(directory, 'greeting.ts'), 'utf8'), /Hello/);
+});
 for (const mode of ['success', 'implicit-cwd', 'unsafe', 'unsafe-network', 'unsafe-roots', 'unsafe-tmp'] as const) {
   test(`implementer writes only with a confirmed task-worktree sandbox: ${mode}`, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-implementer-'));
@@ -62,7 +140,7 @@ test('real-adapter protocol normalizes final items, persists sessions, and keeps
   assert.equal(accepted.status, 'QUEUED_FOR_BUILD');
   assert.match(readFileSync(join(h.repo, 'greeting.ts'), 'utf8'), /export const greet/);
 });
-for (const [mode, expected] of [['invalid', 'INVALID_PLAN'], ['no-read', 'INVALID_PLAN'], ['failed', 'PROVIDER_ERROR'], ['exit', 'PROVIDER_DISCONNECTED'], ['unsafe', 'POLICY_DENIED'], ['unsafe-config', 'POLICY_DENIED'], ['signed-out', 'AUTH_REQUIRED'], ['permission', 'POLICY_DENIED']] as const) {
+for (const [mode, expected] of [['invalid', 'INVALID_PLAN'], ['no-read', 'INVALID_PLAN'], ['failed', 'PROVIDER_ERROR'], ['schema-rejected', 'PROVIDER_SCHEMA_ERROR'], ['exit', 'PROVIDER_DISCONNECTED'], ['unsafe', 'POLICY_DENIED'], ['unsafe-config', 'POLICY_DENIED'], ['signed-out', 'AUTH_REQUIRED'], ['permission', 'POLICY_DENIED']] as const) {
   test(`${mode} cannot become a successful plan`, async t => {
     const h = setup(t, mode); h.assign(); await h.service.planning.idle();
     const snapshot = h.snapshot();
