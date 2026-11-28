@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { statuses, type Request, type Task } from '../packages/contracts/src/index.js';
-import { filterRequests, groupRequests, isRequestCompleted } from '../apps/desktop/src/request-view.js';
+import { countOutstandingRequests, filterRequests, groupRequests, isRequestCompleted } from '../apps/desktop/src/request-view.js';
 
 function request(id: string, project = 'a', overrides: Partial<Request> = {}): Request {
   return { id, project_id: project, title: 'Feature ' + id, body: '', type: 'feature', priority: 'normal',
@@ -75,4 +75,41 @@ test('live completion removes a request without changing the source collection',
   assert.equal(filterRequests(items, lookup).length, 0);
   assert.equal(filterRequests(items, lookup, { hideCompleted: false }).length, 1);
   assert.equal(items.length, 1);
+});
+
+test('outstanding totals count open requests once, including saved and inbox work', () => {
+  assert.equal(countOutstandingRequests([], taskFor), 0);
+  assert.equal(countOutstandingRequests(requests, taskFor), 4);
+  assert.equal(countOutstandingRequests(requests, taskFor, 'a'), 2);
+  assert.equal(countOutstandingRequests(requests, taskFor, 'b'), 2);
+  assert.equal(countOutstandingRequests(requests, taskFor, 'missing'), 0);
+  assert.equal(countOutstandingRequests(filterRequests(requests, taskFor, { query: 'failed' }), taskFor), 1);
+  for (const status of statuses) {
+    const lookup = () => ({ status, provider_policy_json: '{}' });
+    assert.equal(countOutstandingRequests([request('one')], lookup), ['ACCEPTED', 'MERGED', 'CANCELLED', 'REJECTED'].includes(status) ? 0 : 1, status);
+    assert.equal(countOutstandingRequests([request('one', 'a', { status: 'archived' })], lookup), 0);
+  }
+});
+
+test('starting saved work and revealing history do not inflate outstanding totals', () => {
+  const items = [request('live')];
+  let status: Task['status'] | undefined;
+  const lookup = () => status ? { status, provider_policy_json: '{}' } : undefined;
+  assert.equal(countOutstandingRequests(items, lookup), 1);
+  status = 'INBOX';
+  assert.equal(countOutstandingRequests(items, lookup), 1);
+  for (const terminal of ['ACCEPTED', 'MERGED', 'CANCELLED', 'REJECTED'] as const) {
+    status = terminal;
+    for (const hideCompleted of [true, false]) {
+      assert.equal(countOutstandingRequests(filterRequests(items, lookup, { hideCompleted }), lookup), 0);
+    }
+    assert.equal(groupRequests(items, lookup, 'status', projectName)[0].key, terminal);
+  }
+});
+
+test('lingering dependency approvals never put terminal requests in attention views', () => {
+  const all = statuses.map(status => request(status));
+  const lookup = (id: string) => ({ status: id as Task['status'], provider_policy_json: '{}' });
+  const visible = filterRequests(all, lookup, { hideCompleted: false, attentionOnly: true, attentionRequestIds: all.map(item => item.id) });
+  assert.deepEqual(ids(visible), statuses.filter(status => !['ACCEPTED', 'MERGED', 'CANCELLED', 'REJECTED'].includes(status)));
 });

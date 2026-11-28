@@ -1,6 +1,8 @@
 import { statuses, type Request, type Task } from '../../../packages/contracts/src/index.js';
 import { issueId, statusMeta } from './presentation.js';
 
+import { isCompleted, isOutstanding, needsAttention } from './status-view.js';
+
 export type RequestGrouping = 'status' | 'project';
 type LinkedTask = Pick<Task, 'status' | 'provider_policy_json'>;
 export type RequestTaskLookup = (requestId: string) => LinkedTask | undefined;
@@ -15,7 +17,7 @@ export interface RequestFilters {
   attentionRequestIds?: string[];
 }
 export function isRequestCompleted(task: Pick<Task, 'status'> | undefined): boolean {
-  return task?.status === 'ACCEPTED' || task?.status === 'MERGED';
+  return isCompleted(task?.status);
 }
 export function filterRequests(requests: readonly Request[], taskFor: RequestTaskLookup, filters: RequestFilters = {}): Request[] {
   return requests.filter(request => {
@@ -25,7 +27,7 @@ export function filterRequests(requests: readonly Request[], taskFor: RequestTas
       && (!filters.projectId || request.project_id === filters.projectId)
       && (!filters.priority || filters.priority === 'all' || request.priority === filters.priority)
       && (!filters.provider || filters.provider === 'all' || !!task && JSON.parse(task.provider_policy_json).provider === filters.provider)
-      && (!filters.attentionOnly || !!task && (['PLAN_REVIEW', 'FINAL_REVIEW', 'PLANNING_BLOCKED', 'BLOCKED', 'FAILED'].includes(task.status) || !!filters.attentionRequestIds?.includes(request.id)))
+      && (!filters.attentionOnly || !!task && needsAttention(task.status, !!filters.attentionRequestIds?.includes(request.id)))
       && `${request.title} ${request.id} ${issueId(request.id)} REQ-${request.id.slice(0, 5)}`.toLowerCase().includes((filters.query ?? '').toLowerCase());
   });
 }
@@ -47,4 +49,8 @@ export function groupRequests(requests: readonly Request[], taskFor: RequestTask
     const group = groups.get(key);
     return group ? [group] : [];
   });
+}
+
+export function countOutstandingRequests(requests: readonly Request[], taskFor: RequestTaskLookup, projectId?: string): number {
+  return requests.filter(request => request.status === 'open' && (!projectId || request.project_id === projectId) && isOutstanding(taskFor(request.id)?.status)).length;
 }
