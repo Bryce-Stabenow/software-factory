@@ -13,7 +13,7 @@ import { CodexPlanner, type PlannerAdapter } from '../apps/factory-service/src/a
 import { FactoryService } from '../apps/factory-service/src/service.js';
 import { Store } from '../apps/factory-service/src/persistence/store.js';
 import type { ProviderHealth, Snapshot } from '../packages/contracts/src/index.js';
-import { createUsageRefreshScheduler, usageIndicator, localUsageTime, resetText, usageNeedsRefresh, windowLabel } from '../apps/desktop/src/provider-usage.js';
+import { createUsageRefreshScheduler, usageIndicator, localUsageTime, remainingText, resetText, usageNeedsRefresh, windowLabel } from '../apps/desktop/src/provider-usage.js';
 
 const fixture = JSON.parse(readFileSync(resolve('tests/fixtures/codex-usage.json'), 'utf8'));
 const checkedAt = '2026-11-27T00:00:00.000Z';
@@ -254,7 +254,7 @@ test('indicator renders a focusable label and clips the identical amber logo lay
   const component = (await import('data:text/javascript;base64,' + Buffer.from(output).toString('base64'))).default;
   const render = (props: Record<string, unknown>) => {
     const app = createSSRApp(component, { connected: true, loading: false, ...props });
-    app.component('UTooltip', { setup: (_: unknown, { slots }: any) => () => slots.default?.() });
+    app.component('UTooltip', { props: ['text'], setup: (_: unknown, { slots }: any) => () => slots.default?.() });
     return renderToString(app);
   };
   for (const percent of [0, 50, 100, 25.5]) {
