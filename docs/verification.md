@@ -204,10 +204,11 @@ OS permission is requested only on explicit enablement and rechecked on focus. A
 
 Automated coverage in tests/notifications.test.ts uses fake event sources and native APIs for classification, pagination beyond 500 events, duplicate sequences, baseline/snapshot races, serialized polling, disabling during permission checks, subsequent attempts/revisions, permission failures, command correlation, and connection recovery. Settings coverage includes legacy JSON, independent patches, strict boolean validation, restart, and backup/restore.
 
-Native verification still required, with disposable data:
+Dependency recovery: the approved dependency-install tool completed npm installation and Cargo resolution/fetch successfully. Both lockfiles now include notification plugin **2.8.1** and package-manager-generated integrity/checksum metadata; Cargo added 23 packages without changing existing package versions. npm installed the new package with scripts disabled. npm also reported an engine warning for the existing `undici@8.13.1` dependency (requires Node >=22.19.0; the tool used 22.12.0). This installation was not a clean `npm ci`, and fetching crates is not Rust compilation. Exact-commit configured verification results are recorded by the service.
 
-- Resolve the new npm and Cargo notification dependencies using the package managers and provision the locked native crates. This task's supplied tools cannot do dependency preparation; the existing lockfiles have not been fabricated or hand-resolved.
-- Run the configured npm tests, typecheck, and build to completion, then the locked offline Rust/release check. The supplied verification configuration has no Rust command.
+Verification still required, with disposable data:
+
+- Verify a clean `npm ci`, then the locked offline Rust/release check. The supplied dependency tool exposes install/resolve only, and the verification configuration contains npm tests, typecheck, and build but no Rust command. These remaining commands cannot be run through the supplied tools.
 - In the packaged macOS app, grant permission, restart, and confirm preference persistence. Deny permission and confirm accurate inline status; change OS settings and refocus to confirm status refresh.
 - Trigger planner questions, plan/final approvals, blocked work, denied agent permissions, validation/repair errors, and delivery-command failures in an unselected project. Check minimized and unfocused delivery.
 - Confirm cancellation and ordinary progress stay silent, disabling cancels pending alerts, retries and revised reviews alert again, and service disconnect alerts only once until recovery.
