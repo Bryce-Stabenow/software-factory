@@ -208,7 +208,8 @@ Dependency recovery: the approved dependency-install tool completed npm installa
 
 Verification still required, with disposable data:
 
-- Verify a clean `npm ci`, then the locked offline Rust/release check. The supplied dependency tool exposes install/resolve only, and the verification configuration contains npm tests, typecheck, and build but no Rust command. These remaining commands cannot be run through the supplied tools.
+- Capture clean locked npm and offline Cargo verification for the final commit through `request_dependency_install` with `operation: verify`. The npm check needs lifecycle scripts enabled for the existing `better-sqlite3` native addon. Cargo verification runs `cargo check --locked --offline`; it establishes native compilation, not a packaged release build or interactive OS behavior. These verification operations are now available even though the configured checks contain only npm tests, typecheck, and build. Their returned service records are authoritative; approval or a successful dependency fetch alone is not passing evidence.
+- Build the packaged macOS release from that same commit using the existing locked/offline release path before the interactive checks below. Record the commit, macOS version, permission choices, and observed results with the verification evidence.
 - In the packaged macOS app, grant permission, restart, and confirm preference persistence. Deny permission and confirm accurate inline status; change OS settings and refocus to confirm status refresh.
 - Trigger planner questions, plan/final approvals, blocked work, denied agent permissions, validation/repair errors, and delivery-command failures in an unselected project. Check minimized and unfocused delivery.
 - Confirm cancellation and ordinary progress stay silent, disabling cancels pending alerts, retries and revised reviews alert again, and service disconnect alerts only once until recovery.
