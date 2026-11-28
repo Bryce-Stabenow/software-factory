@@ -32,7 +32,7 @@ let dependencyDecisionSeen = false;
 const plan = () => ({ summary: 'Add a formal greeting', assumptions: ['Existing behavior stays the default'], questions: mode === 'questions' && prompt.includes('Clarification answers: []') ? ['Should the formal prefix be configurable?'] : [], steps: ['Update greeting.ts', 'Add coverage'], affectedAreas: ['greeting.ts'], acceptanceCriteria: ['The old call still works'], testStrategy: ['Add unit tests'], risks: ['Tests have not run'] });
 const complete = () => {
   if (mode === 'hang' || mode === 'permission') return;
-  const text = mode === 'invalid' ? '{invalid' : JSON.stringify(implementing ? { summary: 'Updated greeting through the worktree tool', limitations: [], blocked: ['implementation-blocked', 'dependency-concurrent-denied', 'dependency-verify-denied'].includes(mode) } : reviewing ? { commitSha: 'a'.repeat(40), verdict: 'pass', summary: 'Independent fixture review', findings: [] } : plan());
+  const text = mode === 'invalid' ? '{invalid' : JSON.stringify(implementing ? { summary: 'Updated greeting through the worktree tool', limitations: [], blocked: mode === 'implementation-blocked' } : reviewing ? { commitSha: 'a'.repeat(40), verdict: 'pass', summary: 'Independent fixture review', findings: [] } : plan());
   send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'message', type: 'agentMessage', text } } });
   send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: ['failed', 'schema-rejected'].includes(mode) ? 'failed' : 'completed', items: [], error: mode === 'schema-rejected' ? { message: 'Invalid schema for response_format: required must include every key in properties. Missing blocked. invalid_json_schema' } : mode === 'failed' ? { message: '[REDACTED]' } : null } } });
 };
@@ -66,9 +66,8 @@ lines.on('line', line => {
     assert.equal(frame.result.success, true);
     const result = JSON.parse(frame.result.contentItems[0].text);
     assert.equal(result.approved, ['dependency-install', 'dependency-concurrent'].includes(mode));
-    if (!['dependency-concurrent-denied', 'dependency-verify-denied'].includes(mode)) assert.equal(result.feedback, 'Decision from user');
+    assert.equal(result.feedback, 'Decision from user');
     dependencyDecisionSeen = true;
-    if (mode === 'dependency-verify-denied') { complete(); return; }
     if (mode.startsWith('dependency-concurrent')) return;
     send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: dependencyDigest } } });
     return;
@@ -76,7 +75,6 @@ lines.on('line', line => {
   if (!frame.method && frame.id === 'queued-read') {
     assert.equal(frame.result.success, true);
     assert.equal(dependencyDecisionSeen, true, 'Queued reads must wait for the dependency decision');
-    if (mode === 'dependency-concurrent-denied') { complete(); return; }
     send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: JSON.parse(frame.result.contentItems[0].text).digest } } });
     return;
   }
@@ -90,7 +88,7 @@ lines.on('line', line => {
     assert.equal(frame.result.success, true); assert.match(frame.result.contentItems[0].text, /greet/);
     if (dependencyAvailable) {
       dependencyDigest = JSON.parse(frame.result.contentItems[0].text).digest;
-      send({ id: 'dependency-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'request_dependency_install', arguments: { manager: 'npm', operation: mode === 'dependency-verify-denied' ? 'verify' : 'install', directory: '.', reason: 'Prepare declared dependencies', runScripts: false } } });
+      send({ id: 'dependency-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'request_dependency_install', arguments: { manager: 'npm', operation: 'install', directory: '.', reason: 'Prepare declared dependencies', runScripts: false } } });
       if (mode.startsWith('dependency-concurrent')) send({ id: 'queued-read', method: 'item/tool/call', params: { threadId, turnId, tool: 'read_repository_file', arguments: { path: 'greeting.ts' } } });
     } else if (implementing) send({ id: 'write-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'write_repository_file', arguments: { path: 'greeting.ts', content: 'export const greet = (name: string) => `Hello, ${name}!`;\n', expectedDigest: JSON.parse(frame.result.contentItems[0].text).digest } } });
     else complete();

@@ -201,6 +201,8 @@ cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline
 
 Default tests use disposable repositories and protocol fixture subprocesses, **without model calls**. They cover approvals, concurrency, worktree isolation, local commits, validation truth/staleness, read-only review, bounded repairs, exact-commit final decisions, cancellation, process ownership, restart recovery, path protection, and credential-safe output streaming.
 
+Build workflow tests are split across `tests/build*.test.ts` so Node can run the suites in parallel. Shared fixtures live in `tests/helpers/build.ts`; every test keeps its own repository, database, service, and worktrees. To run one area, use `node --import tsx --test tests/build-review.test.ts` (or another test file).
+
 Opt-in real-provider checks use the existing Codex sign-in and disposable sample source:
 
 ```sh

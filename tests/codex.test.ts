@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -49,14 +49,21 @@ for (const cancel of [false, true]) test(`overlapping tools wait behind a depend
     assert.ok(reads > 1); assert.match(readFileSync(path, 'utf8'), /Hello/);
   }
 });
-test('human approval time does not consume the active implementation deadline', async () => {
+test('human approval time does not consume the active implementation deadline', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const advance = (ms: number) => { now += ms; t.mock.timers.tick(ms); };
   const deadline = new ActiveDeadline(50);
   try {
+    advance(20);
     deadline.pause();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    advance(1000);
     assert.equal(deadline.signal.aborted, false);
     deadline.resume();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    advance(29);
+    assert.equal(deadline.signal.aborted, false);
+    advance(1);
     assert.equal(deadline.signal.aborted, true);
     assert.equal(deadline.signal.reason.name, 'TimeoutError');
   } finally { deadline.dispose(); }
@@ -214,14 +221,6 @@ test('the planning queue enforces two concurrent runs and cancellation drains qu
   await h.service.planning.idle();
   assert.equal(h.snapshot().runs.filter(run => run.status === 'cancelled').length, 3);
 });
-test('a failed planning attempt can retry with an explicitly selected model', async t => {
-  const h = setup(t, 'failed'); h.assign(); await h.service.planning.idle();
-  const task = h.snapshot().tasks[0];
-  h.call({ type: 'task.retry', taskId: task.id, expectedVersion: task.version, planningModel: 'explicit-model' });
-  await h.service.planning.idle();
-  assert.equal(h.snapshot().runs.at(-1)?.model, 'explicit-model');
-  assert.equal(JSON.parse(h.snapshot().tasks[0].provider_policy_json).planningModel, 'explicit-model');
-});
 test('a revision requested from a real plan uses a fresh session and requires new approval', async t => {
   const h = setup(t); h.assign(); await h.service.planning.idle();
   const before = h.snapshot(); const plan = before.plans[0];
@@ -253,16 +252,18 @@ for (const mode of ['success', 'no-read', 'permission', 'unsafe', 'review-write'
   });
 }
 
-test('planning retry retains omitted choices and null resets only planning', async t => {
+test('planning retry applies explicit choices, retains omitted choices and resets only planning', async t => {
   const h = setup(t, 'failed');
   h.call({ type: 'task.assign', taskId: h.task.id, expectedVersion: h.task.version, provider: 'codex', planningModel: 'plan-id', implementationModel: 'build-id', reviewModel: 'review-id' });
   await h.service.planning.idle();
-  for (const override of [{}, { planningModel: null }]) {
+  for (const override of [{ planningModel: 'explicit-model' }, {}, { planningModel: null }]) {
     const task = h.snapshot().tasks[0];
     h.call({ type: 'task.retry', taskId: task.id, expectedVersion: task.version, ...override });
     await h.service.planning.idle();
     const policy = JSON.parse(h.snapshot().tasks[0].provider_policy_json);
-    assert.equal(policy.planningModel, 'planningModel' in override ? null : 'plan-id');
+    const expectedModel = 'planningModel' in override ? override.planningModel : 'explicit-model';
+    assert.equal(policy.planningModel, expectedModel);
+    assert.equal(h.snapshot().runs.at(-1)?.model, expectedModel ?? 'fixture-model');
     assert.equal(policy.implementationModel, 'build-id');
     assert.equal(policy.reviewModel, 'review-id');
   }
