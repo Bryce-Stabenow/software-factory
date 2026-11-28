@@ -68,17 +68,19 @@ const version = z.number().int().positive();
 const id = z.string().uuid();
 const text = z.string().trim().min(1).max(20000);
 export const applicationSettingsSchema = z.object({
+  desktopNotificationsEnabled: z.boolean().default(false),
   workerLimit: z.number().int().min(1).max(32),
   maxImplementationAttempts: z.number().int().min(1).max(20),
 }).strict();
 export type ApplicationSettings = z.infer<typeof applicationSettingsSchema>;
-export const defaultApplicationSettings: ApplicationSettings = { workerLimit: 2, maxImplementationAttempts: 2 };
+export const applicationSettingsPatchSchema = applicationSettingsSchema.partial().extend({ desktopNotificationsEnabled: z.boolean().optional() });
+export const defaultApplicationSettings: ApplicationSettings = { desktopNotificationsEnabled: false, workerLimit: 2, maxImplementationAttempts: 2 };
 export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.recordVerification'), taskId: id, expectedVersion: version, expectedHead: z.string().regex(/^[a-f0-9]{40,64}$/), expectedWorkspaceDigest: z.string().length(64), ...manualVerificationSchema.shape }),
   z.object({ type: z.literal('dependency.decide'), requestId: id, digest: z.string().length(64), action: z.enum(['approve', 'deny']), feedback: z.string().max(4000).default('') }),
   z.object({ type: z.literal('snapshot') }),
   z.object({ type: z.literal('settings.get') }),
-  z.object({ type: z.literal('settings.update'), settings: applicationSettingsSchema }),
+  z.object({ type: z.literal('settings.update'), settings: applicationSettingsPatchSchema }),
   z.object({ type: z.literal('events.list'), afterSequence: z.number().int().nonnegative() }),
   z.object({ type: z.literal('project.add'), path: text, name: z.string().trim().min(1).max(120) }),
   z.object({ type: z.literal('project.configuration.get'), projectId: id }),

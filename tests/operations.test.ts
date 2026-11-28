@@ -64,7 +64,7 @@ test('revised requests create a separate task without replacing approved work', 
 });
 test('support diagnostics contain no request content, paths, source, credentials, or raw errors', t => {
   const h = setup(t); const request = h.create(), task = h.call<Task>({ type: 'task.createFromRequest', requestId: request.id });
-  h.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,error_code,summary) VALUES (?,?,'plan','codex','failed',1,?,'PROVIDER_ERROR',?)").run(randomUUID(), task.id, new Date().toISOString(), 'password=hidden private transcript');
+  h.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,error_code,summary) VALUES (?,?,'plan','codex','failed',1,?,'PROVIDER_ERROR',?)").run(randomUUID(), task.id, new Date().toISOString(), 'password=[REDACTED] private transcript');
   const report = h.call<Diagnostics>({ type: 'diagnostics.get' });
   assert.equal(report.storage.integrity, 'ok'); assert.equal(report.storage.schemaVersion, 9); assert.equal(report.counts.openRequests, 1); assert.equal(report.recentErrors[0].code, 'PROVIDER_ERROR');
   const serialized = JSON.stringify(report); assert.doesNotMatch(serialized, /Private|private-repo|DB_PASSWORD|do-not-export|hidden|transcript|\/Users\//);
@@ -134,13 +134,13 @@ test('a planning enqueue failure rolls back task creation while preserving the s
 
 test('application limits validate, persist through restart, and survive backups', async t => {
   const h = setup(t);
-  assert.deepEqual(h.call({ type: 'settings.get' }), { workerLimit: 2, maxImplementationAttempts: 2 });
+  assert.deepEqual(h.call({ type: 'settings.get' }), { workerLimit: 2, maxImplementationAttempts: 2, desktopNotificationsEnabled: false });
   for (const settings of [{ workerLimit: 0, maxImplementationAttempts: 2 }, { workerLimit: 2.5, maxImplementationAttempts: 2 }, { workerLimit: 33, maxImplementationAttempts: 2 }, { workerLimit: 2, maxImplementationAttempts: 0 }, { workerLimit: 2, maxImplementationAttempts: 21 }]) {
     const result = h.service.dispatch({ type: 'settings.update', settings });
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.error.code, 'INVALID_INPUT');
   }
-  const settings = { workerLimit: 4, maxImplementationAttempts: 7 };
+  const settings = { workerLimit: 4, maxImplementationAttempts: 7, desktopNotificationsEnabled: true };
   assert.deepEqual(h.call({ type: 'settings.update', settings }), settings);
   const reopened = new Store(join(h.directory, 'factory.db'));
   try {
@@ -164,7 +164,17 @@ test('schema 7 databases gain default application limits without changing projec
   h.store.db.exec('DROP TABLE dependency_requests; DROP TABLE application_settings; DELETE FROM schema_migrations WHERE version>=8;');
   const migrated = new Store(join(h.directory, 'factory.db'));
   try {
-    assert.deepEqual(migrated.applicationSettings(), { workerLimit: 2, maxImplementationAttempts: 2 });
+    assert.deepEqual(migrated.applicationSettings(), { workerLimit: 2, maxImplementationAttempts: 2, desktopNotificationsEnabled: false });
     assert.deepEqual(migrated.db.prepare('SELECT config_json FROM projects').get(), before);
   } finally { migrated.close(); }
+});
+
+test('legacy settings default notifications off and independent saves preserve other fields', t => {
+  const h = setup(t);
+  h.store.db.prepare('UPDATE application_settings SET body_json=?').run(JSON.stringify({ workerLimit: 3, maxImplementationAttempts: 5 }));
+  assert.deepEqual(h.call({ type: 'settings.get' }), { workerLimit: 3, maxImplementationAttempts: 5, desktopNotificationsEnabled: false });
+  assert.deepEqual(h.call({ type: 'settings.update', settings: { desktopNotificationsEnabled: true } }), { workerLimit: 3, maxImplementationAttempts: 5, desktopNotificationsEnabled: true });
+  assert.deepEqual(h.call({ type: 'settings.update', settings: { workerLimit: 4, maxImplementationAttempts: 7 } }), { workerLimit: 4, maxImplementationAttempts: 7, desktopNotificationsEnabled: true });
+  assert.equal(h.service.dispatch({ type: 'settings.update', settings: { desktopNotificationsEnabled: 'true' } } as unknown as Command).ok, false);
+  assert.deepEqual(h.call({ type: 'settings.update', settings: { desktopNotificationsEnabled: false } }), { workerLimit: 4, maxImplementationAttempts: 7, desktopNotificationsEnabled: false });
 });

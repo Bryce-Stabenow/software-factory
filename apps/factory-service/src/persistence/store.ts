@@ -1,4 +1,4 @@
-import { applicationSettingsSchema, defaultApplicationSettings, type ApplicationSettings } from '../../../../packages/contracts/src/index.js';
+import { applicationSettingsSchema, applicationSettingsPatchSchema, defaultApplicationSettings, type ApplicationSettings } from '../../../../packages/contracts/src/index.js';
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -104,8 +104,9 @@ export class Store {
     const row = this.db.prepare('SELECT body_json FROM application_settings WHERE id=1').get() as { body_json: string };
     return applicationSettingsSchema.parse(JSON.parse(row.body_json));
   }
-  saveApplicationSettings(settings: ApplicationSettings) {
-    const parsed = applicationSettingsSchema.parse(settings);
+  saveApplicationSettings(settings: Partial<ApplicationSettings>) {
+    const patch = applicationSettingsPatchSchema.parse(settings);
+    const parsed = applicationSettingsSchema.parse({ ...this.applicationSettings(), ...patch });
     this.db.prepare('UPDATE application_settings SET body_json=? WHERE id=1').run(JSON.stringify(parsed));
     return parsed;
   }
