@@ -1,3 +1,5 @@
+import { roleInstructionState, writeRoleInstructions } from './configuration/role-instructions.js';
+import { roleDefaults } from './agents/role-instructions.js';
 import { TaskCleanup } from './operations/cleanup.js';
 import { repositoryConfigurationState, writeRepositoryConfiguration, verificationCommands } from './configuration/repository.js';
 import { Operations } from './operations/diagnostics.js';
@@ -139,6 +141,19 @@ export class FactoryService {
       case 'delivery.merge': return this.delivery.merge(command);
       case 'delivery.push': fail('INVALID_INPUT', 'Pushing requires the asynchronous command handler.');
       case 'workspace.inspect': return this.builds.inspect(command.taskId);
+      case 'project.roles.get':
+      case 'project.roles.save':
+      case 'project.roles.restore': {
+        const project = this.store.db.prepare('SELECT * FROM projects WHERE id=?').get(command.projectId) as Project | undefined;
+        if (!project) fail('NOT_FOUND', 'Project not found.');
+        if (command.type !== 'project.roles.get') {
+          const digest = writeRoleInstructions(project.repo_path, command.role, command.expectedDigest, command.type === 'project.roles.restore' ? roleDefaults[command.role] : command.document);
+          const state = roleInstructionState(project, command.role);
+          if (state.error || state.digest !== digest) fail('CONFLICT', `${state.relativePath} changed after saving. Keep your draft and reload.`);
+          return state;
+        }
+        return roleInstructionState(project, command.role);
+      }
       case 'project.configuration.get': {
         const project = this.store.db.prepare('SELECT * FROM projects WHERE id=?').get(command.projectId) as Project | undefined;
         if (!project) fail('NOT_FOUND', 'Project not found.');

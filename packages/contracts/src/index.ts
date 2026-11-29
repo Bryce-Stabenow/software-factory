@@ -82,6 +82,29 @@ export const repositoryConfigurationSchema = z.object({
   verification: z.object({ commands: z.array(repositoryCommand(300)).max(12) }).strict(),
 }).strict().refine(config => [config.worktree_init.commands, config.verification.commands].every(commands => new Set(commands.map(command => command.name)).size === commands.length), 'Command names must be unique within each section');
 export type RepositoryConfiguration = z.infer<typeof repositoryConfigurationSchema>;
+export const roleSchema = z.enum(['scope-planning', 'design', 'implementation', 'review']);
+export type AgentRole = z.infer<typeof roleSchema>;
+export const roleFilenames: Readonly<Record<AgentRole, string>> = Object.freeze({
+  'scope-planning': '.kulumin/roles/scope-planning.yml', design: '.kulumin/roles/design.yml',
+  implementation: '.kulumin/roles/implementation.yml', review: '.kulumin/roles/review.yml',
+});
+const instructionText = z.string().max(65536).refine(value => !value.includes('\0'), 'NUL bytes are not supported');
+export const roleInstructionDocumentSchema = z.object({ version: z.literal(1), general: instructionText, nonessential: instructionText }).strict();
+export type RoleInstructionDocument = z.infer<typeof roleInstructionDocumentSchema>;
+const roleDigest = z.string().regex(/^[a-f0-9]{64}$/);
+export const roleInstructionStateSchema = z.object({
+  projectId: z.string().uuid(), repositoryName: z.string(), repositoryPath: z.string(), role: roleSchema,
+  relativePath: z.string(), document: roleInstructionDocumentSchema.nullable(), defaults: roleInstructionDocumentSchema,
+  source: z.enum(['defaults', 'repository', 'error']), digest: roleDigest.nullable(),
+  error: z.string().nullable(), canRestore: z.boolean(),
+}).strict();
+export type RoleInstructionState = z.infer<typeof roleInstructionStateSchema>;
+export interface ResolvedRoleInstructions {
+  readonly role: AgentRole; readonly document: Readonly<RoleInstructionDocument>; readonly effectiveText: string;
+  readonly catalogVersion: number; readonly source: 'defaults' | 'repository'; readonly fileDigest: string | null;
+  readonly effectiveDigest: string; readonly capturedAt: string;
+}
+
 export const modelSelectionSchema = z.string().trim().min(1).max(120).nullable();
 export const agentDefaultsSchema = z.object({
   provider: z.enum(['fake', 'codex']),
@@ -117,6 +140,9 @@ export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('settings.update'), settings: applicationSettingsPatchSchema }),
   z.object({ type: z.literal('events.list'), afterSequence: z.number().int().nonnegative() }),
   z.object({ type: z.literal('project.add'), path: text, name: z.string().trim().min(1).max(120) }),
+  z.object({ type: z.literal('project.roles.get'), projectId: id, role: roleSchema }).strict(),
+  z.object({ type: z.literal('project.roles.save'), projectId: id, role: roleSchema, expectedDigest: roleDigest.nullable(), document: roleInstructionDocumentSchema }).strict(),
+  z.object({ type: z.literal('project.roles.restore'), projectId: id, role: roleSchema, expectedDigest: roleDigest.nullable() }).strict(),
   z.object({ type: z.literal('project.configuration.get'), projectId: id }),
   z.object({ type: z.literal('project.configuration.save'), projectId: id, expectedVersion: version, expectedDigest: z.string().length(64).nullable(), configuration: repositoryConfigurationSchema, local: localProjectSettingsSchema }),
   z.object({ type: z.literal('project.configure'), projectId: id, expectedVersion: version, config: executionConfigSchema }),
@@ -188,7 +214,7 @@ export interface ProviderUsage {
 }
 export interface ProviderHealth { id: 'fake' | 'codex'; available: boolean; authenticated: boolean; message: string; version?: string; models?: { model: string; name: string; isDefault: boolean }[]; usage?: ProviderUsage }
 export interface Snapshot { scopes: ScopeRevision[]; designs: DesignRevision[]; manualVerifications: ManualVerification[]; dependencyRequests: DependencyRequest[]; projects: Project[]; requests: Request[]; requestRevisions: RequestRevision[]; tasks: Task[]; plans: PlanRevision[]; approvals: Approval[]; events: DomainEvent[]; runs: AgentRun[]; questions: Question[]; reviews: Review[]; evidence: EvidenceBundle[]; workspaces: Workspace[]; validations: ValidationRun[]; initializations: InitializationRun[]; providers: ProviderHealth[]; cursor: number; health: { provider: 'mixed'; mode: string; service: string } }
-export type ErrorCode = 'INVALID_TRANSITION' | 'STALE_VERSION' | 'APPROVAL_REQUIRED' | 'STALE_PLAN_REVISION' | 'STALE_EVIDENCE' | 'NOT_FOUND' | 'INVALID_INPUT' | 'PROJECT_INVALID' | 'WORKSPACE_CONFLICT' | 'POLICY_DENIED' | 'REPAIR_LIMIT' | 'CONFLICT' | 'INTERNAL_ERROR';
+export type ErrorCode = 'ROLE_INSTRUCTIONS_INVALID' | 'ROLE_WRITE_FAILED' | 'INVALID_TRANSITION' | 'STALE_VERSION' | 'APPROVAL_REQUIRED' | 'STALE_PLAN_REVISION' | 'STALE_EVIDENCE' | 'NOT_FOUND' | 'INVALID_INPUT' | 'PROJECT_INVALID' | 'WORKSPACE_CONFLICT' | 'POLICY_DENIED' | 'REPAIR_LIMIT' | 'CONFLICT' | 'INTERNAL_ERROR';
 export type Response<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: ErrorCode; message: string } };
 
 export interface Diagnostics {

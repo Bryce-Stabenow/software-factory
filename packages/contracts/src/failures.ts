@@ -1,6 +1,7 @@
 import type { AgentRun, DomainEvent, ReviewResult, Task, ValidationRun } from './index.js';
 
 export const failureLabels = {
+  role_instructions: 'Role instructions need attention',
   code_defect: 'Code or test failure', environment: 'Environment or setup', timeout: 'Time limit exceeded',
   provider: 'Agent provider failure', policy: 'Permission or configuration', evidence: 'Stale or incomplete evidence',
   review_blocked: 'Review could not establish correctness', repair_limit: 'Repair attempts exhausted',
@@ -12,6 +13,7 @@ export const failureLabels = {
 export type FailureCategory = keyof typeof failureLabels;
 export interface FailureClassification { category: FailureCategory; label: string; recovery: string }
 const recovery: Record<FailureCategory, string> = {
+  role_instructions: 'Edit or restore the affected role in Project settings. For unsafe or unreadable paths, repair the filesystem and reload. Then explicitly retry the affected stage; preserved code does not need automatic repair.',
   code_defect: 'Inspect the failed check or finding, then resume implementation.',
   environment: 'Fix worktree dependencies, toolchain, or sandbox compatibility, then revalidate.',
   timeout: 'Inspect progress and the command time limit before retrying validation.',
@@ -30,7 +32,8 @@ const recovery: Record<FailureCategory, string> = {
 export function classifyFailure(code: string | null | undefined, message = '', log = ''): FailureClassification {
   const detail = `${message}\n${log}`;
   let category: FailureCategory = 'unknown';
-  if (['CANCELLED', 'SERVICE_RESTART', 'INTERRUPTED'].includes(code ?? '') || /interrupted|service stopped|work stopped/i.test(message)) category = 'interrupted';
+  if (code === 'ROLE_INSTRUCTIONS_INVALID') category = 'role_instructions';
+  else if (['CANCELLED', 'SERVICE_RESTART', 'INTERRUPTED'].includes(code ?? '') || /interrupted|service stopped|work stopped/i.test(message)) category = 'interrupted';
   else if (code === 'STALE_EVIDENCE' || code === 'STALE_PLAN_REVISION' || /evidence no longer matches|worktree changed after|review snapshot changed/i.test(message)) category = 'evidence';
   else if (code === 'REPAIR_LIMIT' || /three-repair limit|repair.*exhausted/i.test(message)) category = 'repair_limit';
   else if (code === 'REVIEW_BLOCKED' || /independent review is blocked|No actionable code defect/i.test(message)) category = 'review_blocked';
