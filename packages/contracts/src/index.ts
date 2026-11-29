@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const statuses = ['INBOX', 'PLANNING', 'PLANNING_BLOCKED', 'PLAN_REVIEW', 'QUEUED_FOR_BUILD', 'BUILDING', 'VALIDATING', 'CODE_REVIEW', 'REPAIRING', 'FINAL_REVIEW', 'ACCEPTED', 'MERGED', 'BLOCKED', 'FAILED', 'REJECTED', 'CANCELLED'] as const;
+export const statuses = ['INBOX', 'PLANNING', 'PLANNING_BLOCKED', 'DESIGNING', 'PLAN_REVIEW', 'QUEUED_FOR_BUILD', 'BUILDING', 'VALIDATING', 'CODE_REVIEW', 'REPAIRING', 'FINAL_REVIEW', 'ACCEPTED', 'MERGED', 'BLOCKED', 'FAILED', 'REJECTED', 'CANCELLED'] as const;
 export type TaskStatus = typeof statuses[number];
 export const planSchema = z.object({
   summary: z.string().min(1), assumptions: z.array(z.string()), questions: z.array(z.string()),
@@ -8,6 +8,40 @@ export const planSchema = z.object({
   acceptanceCriteria: z.array(z.string()), testStrategy: z.array(z.string()).min(1), risks: z.array(z.string()),
 });
 export type Plan = z.infer<typeof planSchema>;
+const assessmentScoreSchema = z.object({
+  value: z.number().int().min(0).max(2), rationale: z.string().trim().min(1), evidence: z.array(z.string().trim().min(1)).min(1),
+}).strict();
+export const scopeAssessmentSchema = z.object({
+  problem: z.string().trim().min(1), desiredBehavior: z.string().trim().min(1),
+  acceptanceCriteria: z.array(z.string().trim().min(1)).min(1), inScope: z.array(z.string()), outOfScope: z.array(z.string()),
+  assumptions: z.array(z.string()), affectedAreas: z.array(z.string()), existingBehavior: z.array(z.string()),
+  questions: z.array(z.string().trim().min(1)).max(30), blockers: z.array(z.string().trim().min(1)), issues: z.array(z.string()),
+  complexity: assessmentScoreSchema.nullable(), risk: assessmentScoreSchema.nullable(),
+}).strict();
+export type ScopeAssessment = z.infer<typeof scopeAssessmentSchema>;
+export function scopeReady(scope: ScopeAssessment): boolean {
+  return !scope.questions.length && !scope.blockers.length && scope.complexity !== null && scope.risk !== null;
+}
+export const designOptionSchema = z.object({
+  id: z.string().trim().min(1).max(80), title: z.string().trim().min(1).max(200),
+  architecture: z.string().trim().min(1), interfaces: z.array(z.string()), compatibility: z.string().trim().min(1),
+  effort: z.string().trim().min(1), migration: z.string().trim().min(1), maintenance: z.string().trim().min(1),
+  tradeoffs: z.array(z.string().trim().min(1)).min(1), plan: planSchema,
+}).strict();
+// A single object (rather than a top-level union) is compatible with strict provider output schemas.
+export const designResultSchema = z.object({
+  outcome: z.enum(['design', 'return_to_planning']), summary: z.string().trim().min(1),
+  options: z.array(designOptionSchema).max(2), comparison: z.string(), recommendedOptionId: z.string().nullable(),
+  findings: z.array(z.string().trim().min(1)),
+}).strict();
+export type DesignResult = z.infer<typeof designResultSchema>;
+export type DesignOption = z.infer<typeof designOptionSchema>;
+export interface ScopeRevision { id: string; task_id: string; revision_number: number; body_json: string; sha256_digest: string; created_by_run_id: string; created_at: string }
+export interface DesignRevision extends ScopeRevision { scope_revision_id: string; scope_digest: string }
+export const executionPlanSchema = planSchema.extend({ provenance: z.object({
+  scopeRevisionId: z.string().uuid(), scopeDigest: z.string().length(64), designRevisionId: z.string().uuid(), designDigest: z.string().length(64), optionId: z.string(),
+}), scope: scopeAssessmentSchema, architecture: z.string(), interfaces: z.array(z.string()), compatibility: z.string(), migration: z.string(), maintenance: z.string(), tradeoffs: z.array(z.string()) });
+export type ExecutionPlan = z.infer<typeof executionPlanSchema>;
 export const implementationSchema = z.object({ summary: z.string().min(1).max(20000), limitations: z.array(z.string().max(4000)).max(100), blocked: z.boolean().optional() });
 export type ImplementationResult = z.infer<typeof implementationSchema>;
 export const dependencyRequestSchema = z.object({
@@ -51,10 +85,10 @@ export type RepositoryConfiguration = z.infer<typeof repositoryConfigurationSche
 export const modelSelectionSchema = z.string().trim().min(1).max(120).nullable();
 export const agentDefaultsSchema = z.object({
   provider: z.enum(['fake', 'codex']),
-  planningModel: modelSelectionSchema, implementationModel: modelSelectionSchema, reviewModel: modelSelectionSchema,
+  planningModel: modelSelectionSchema, designModel: modelSelectionSchema.optional(), implementationModel: modelSelectionSchema, reviewModel: modelSelectionSchema,
 });
 export type AgentDefaults = z.infer<typeof agentDefaultsSchema>;
-export const defaultAgentSettings: AgentDefaults = { provider: 'codex', planningModel: null, implementationModel: null, reviewModel: null };
+export const defaultAgentSettings: AgentDefaults = { provider: 'codex', planningModel: null, designModel: null, implementationModel: null, reviewModel: null };
 export const taskPolicySchema = agentDefaultsSchema.extend({ requestVersion: z.number().int().positive() });
 export const agentOverridesSchema = agentDefaultsSchema.partial();
 export function resolveAgentDefaults(defaults: AgentDefaults, overrides: z.infer<typeof agentOverridesSchema>): AgentDefaults {
@@ -98,7 +132,7 @@ export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.createFromRequest'), requestId: id }),
   z.object({ type: z.literal('provider.health'), provider: z.literal('codex') }),
   z.object({ type: z.literal('task.assign'), taskId: id, expectedVersion: version, ...agentOverridesSchema.shape }).strict(),
-  z.object({ type: z.literal('task.retry'), taskId: id, expectedVersion: version, planningModel: modelSelectionSchema.optional() }).strict(),
+  z.object({ type: z.literal('task.retry'), taskId: id, expectedVersion: version, planningModel: modelSelectionSchema.optional(), designModel: modelSelectionSchema.optional(), stage: z.enum(['plan', 'design']).optional() }).strict(),
   z.object({ type: z.literal('task.startReview'), taskId: id, expectedVersion: version }),
   z.object({ type: z.literal('task.run'), taskId: id, expectedVersion: version }),
   z.object({ type: z.literal('task.resume'), taskId: id, expectedVersion: version, stage: z.enum(['implement', 'validate', 'review', 'initialize']), expectedHead: z.string().regex(/^[a-f0-9]{40,64}$/), expectedWorkspaceDigest: z.string().length(64) }),
@@ -110,7 +144,9 @@ export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('workspace.inspect'), taskId: id }),
   z.object({ type: z.literal('workspace.open'), taskId: id }),
   z.object({ type: z.literal('agents.stopAll'), reason: text }),
-  z.object({ type: z.literal('task.answerQuestions'), taskId: id, expectedVersion: version, answers: z.array(z.object({ questionId: id, answer: text })).min(1).max(30) }),
+  z.object({ type: z.literal('task.reviewDesign'), taskId: id, expectedVersion: version, revisionId: id, digest: z.string().length(64), optionId: z.string().min(1).max(80).optional(), action: z.enum(['approve', 'request_changes', 'reject']), feedback: z.string().max(20000).default('') }).strict(),
+  z.object({ type: z.literal('task.reviseScope'), taskId: id, expectedVersion: version, feedback: text }).strict(),
+  z.object({ type: z.literal('task.answerQuestions'), taskId: id, expectedVersion: version, scopeRevisionId: id.optional(), answers: z.array(z.object({ questionId: id, answer: text })).min(1).max(30) }),
   z.object({ type: z.literal('task.reviewPlan'), taskId: id, expectedVersion: version, revisionId: id, digest: z.string().length(64), action: z.enum(['approve', 'request_changes', 'reject']), feedback: z.string().max(20000).default('') }),
   z.object({ type: z.literal('task.cancel'), taskId: id, expectedVersion: version, reason: text }),
 ]);
@@ -118,7 +154,7 @@ export type Command = z.input<typeof commandSchema>;
 export interface Project { id: string; name: string; repo_path: string; default_branch: string; config_json: string; version: number; created_at: string; updated_at: string }
 export interface Request { id: string; project_id: string; title: string; body: string; type: string; priority: string; acceptance_criteria_json: string; status: string; version: number; created_at: string; updated_at: string }
 export interface RequestRevision { request_id: string; version: number; body_json: string; created_at: string }
-export interface Task { id: string; request_id: string; project_id: string; title: string; status: TaskStatus; version: number; provider_policy_json: string; accepted_commit_sha: string | null; current_plan_revision_id: string | null; approved_plan_revision_id: string | null; reason: string | null; recovery_action: string | null; created_at: string; updated_at: string }
+export interface Task { workflow_version?: number; current_scope_revision_id?: string | null; current_design_revision_id?: string | null; design_return_count?: number; selected_option_id?: string | null; id: string; request_id: string; project_id: string; title: string; status: TaskStatus; version: number; provider_policy_json: string; accepted_commit_sha: string | null; current_plan_revision_id: string | null; approved_plan_revision_id: string | null; reason: string | null; recovery_action: string | null; created_at: string; updated_at: string }
 export interface PlanRevision { id: string; task_id: string; revision_number: number; body_json: string; body_markdown: string; sha256_digest: string; created_at: string }
 export interface DomainEvent { sequence: number; project_id: string | null; task_id: string | null; type: string; payload_json: string; created_at: string }
 export interface Approval { id: string; task_id: string; gate: string; action: string; artifact_id: string; artifact_digest: string; feedback: string; actor: string; decided_at: string }
@@ -127,7 +163,7 @@ export interface Workspace { id: string; task_id: string; path: string; branch: 
 export interface WorkspaceDetails extends Workspace { reviewBaseSha: string; currentHead: string; workspaceDigest: string; dirty: boolean; changedFiles: string[]; diff: string; truncated: boolean }
 export interface DeliveryDetails { defaultBranch: string; defaultHead: string; taskBranch: string; remotes: string[]; mergeBlocker: string | null }
 export interface ValidationRun { id: string; task_id: string; commit_sha: string; name: string; argv_json: string; exit_code: number | null; status: string; log_text: string; reason: string | null; started_at: string; finished_at: string | null }
-export interface Question { id: string; task_id: string; plan_revision_id: string; prompt: string; answer: string | null; status: string }
+export interface Question { id: string; task_id: string; plan_revision_id: string | null; scope_revision_id?: string | null; prompt: string; answer: string | null; status: string }
 export interface ProviderUsageWindow {
   id: 'primary' | 'secondary';
   remainingPercent: number | null;
@@ -151,7 +187,7 @@ export interface ProviderUsage {
   accountPrimary?: ProviderUsageWindow | null;
 }
 export interface ProviderHealth { id: 'fake' | 'codex'; available: boolean; authenticated: boolean; message: string; version?: string; models?: { model: string; name: string; isDefault: boolean }[]; usage?: ProviderUsage }
-export interface Snapshot { manualVerifications: ManualVerification[]; dependencyRequests: DependencyRequest[]; projects: Project[]; requests: Request[]; requestRevisions: RequestRevision[]; tasks: Task[]; plans: PlanRevision[]; approvals: Approval[]; events: DomainEvent[]; runs: AgentRun[]; questions: Question[]; reviews: Review[]; evidence: EvidenceBundle[]; workspaces: Workspace[]; validations: ValidationRun[]; initializations: InitializationRun[]; providers: ProviderHealth[]; cursor: number; health: { provider: 'mixed'; mode: string; service: string } }
+export interface Snapshot { scopes: ScopeRevision[]; designs: DesignRevision[]; manualVerifications: ManualVerification[]; dependencyRequests: DependencyRequest[]; projects: Project[]; requests: Request[]; requestRevisions: RequestRevision[]; tasks: Task[]; plans: PlanRevision[]; approvals: Approval[]; events: DomainEvent[]; runs: AgentRun[]; questions: Question[]; reviews: Review[]; evidence: EvidenceBundle[]; workspaces: Workspace[]; validations: ValidationRun[]; initializations: InitializationRun[]; providers: ProviderHealth[]; cursor: number; health: { provider: 'mixed'; mode: string; service: string } }
 export type ErrorCode = 'INVALID_TRANSITION' | 'STALE_VERSION' | 'APPROVAL_REQUIRED' | 'STALE_PLAN_REVISION' | 'STALE_EVIDENCE' | 'NOT_FOUND' | 'INVALID_INPUT' | 'PROJECT_INVALID' | 'WORKSPACE_CONFLICT' | 'POLICY_DENIED' | 'REPAIR_LIMIT' | 'CONFLICT' | 'INTERNAL_ERROR';
 export type Response<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: ErrorCode; message: string } };
 

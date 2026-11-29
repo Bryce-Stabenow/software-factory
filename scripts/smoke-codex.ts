@@ -55,9 +55,14 @@ try {
   call({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: 'codex' });
   await service.planning.idle();
   const result = call<Snapshot>({ type: 'snapshot' });
-  console.log(JSON.stringify({ step: 'planning', task: result.tasks[0].status, runs: result.runs.map(run => ({ status: run.status, thread: run.provider_session_ref, turn: run.turn_ref, error: run.error_code, summary: run.summary })), planCount: result.plans.length, events: result.events.map(event => event.type) }));
+  console.log(JSON.stringify({ step: 'planning', task: result.tasks[0].status, runs: result.runs.map(run => ({ status: run.status, thread: run.provider_session_ref, turn: run.turn_ref, error: run.error_code, summary: run.summary })), scopeCount: result.scopes.length, designCount: result.designs.length, events: result.events.map(event => event.type) }));
   assert.ok(['PLAN_REVIEW', 'PLANNING_BLOCKED'].includes(result.tasks[0].status));
   assert.equal(result.runs[0].status, 'succeeded');
+  assert.equal(result.scopes.length, 1);
+  if (result.tasks[0].status === 'PLAN_REVIEW') {
+    assert.equal(result.designs.length, 1);
+    assert.ok(result.runs.some(run => run.stage === 'design' && run.status === 'succeeded'));
+  }
   assert.ok(result.events.some(event => event.type === 'run.progress' && JSON.parse(event.payload_json).message.includes('repository tool')));
   assert.equal(result.approvals.length, 0);
   assert.match(readFileSync(join(repo, 'greeting.ts'), 'utf8'), /export function greet/);

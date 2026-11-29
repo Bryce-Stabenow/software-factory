@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
+import { removeScopeDesignSchema } from './helpers/migrations.js';
 import { Store } from '../apps/factory-service/src/persistence/store.js';
 import { FactoryService } from '../apps/factory-service/src/service.js';
 import { restoreBackup } from '../scripts/restore-backup.js';
@@ -38,10 +39,10 @@ test('editing and archiving a request preserve the original task input and its a
   const task = h.call<Task>({ type: 'task.createFromRequest', requestId: id });
   h.update(h.snapshot().requests[0]);
   const proposed = h.call<Task>({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: 'fake' });
-  const plan = h.snapshot().plans[0]; assert.match(plan.body_json, /Original criterion/); assert.doesNotMatch(plan.body_json, /Updated criterion/);
-  h.call({ type: 'task.reviewPlan', taskId: task.id, expectedVersion: proposed.version, revisionId: plan.id, digest: plan.sha256_digest, action: 'approve' });
+  const plan = h.snapshot().designs[0]; assert.match(plan.body_json, /Original criterion/); assert.doesNotMatch(plan.body_json, /Updated criterion/);
+  h.call({ type: 'task.reviewDesign', taskId: task.id, expectedVersion: proposed.version, revisionId: plan.id, digest: plan.sha256_digest, action: 'approve' });
   const request = h.snapshot().requests[0]; h.call({ type: 'request.archive', requestId: id, expectedVersion: request.version, archived: true });
-  const final = h.snapshot().tasks[0]; assert.equal(final.status, 'QUEUED_FOR_BUILD'); assert.equal(final.approved_plan_revision_id, plan.id);
+  const final = h.snapshot().tasks[0]; assert.equal(final.status, 'QUEUED_FOR_BUILD'); assert.equal(final.approved_plan_revision_id, h.snapshot().plans[0].id);
   assert.equal(h.store.requestForTask(final).version, 1); assert.equal(h.store.requestForTask(final).priority, 'normal');
   assert.equal(h.snapshot().approvals.length, 1);
 });
@@ -66,7 +67,7 @@ test('support diagnostics contain no request content, paths, source, credentials
   const h = setup(t); const request = h.create(), task = h.call<Task>({ type: 'task.createFromRequest', requestId: request.id });
   h.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,error_code,summary) VALUES (?,?,'plan','codex','failed',1,?,'PROVIDER_ERROR',?)").run(randomUUID(), task.id, new Date().toISOString(), 'password=[REDACTED] private transcript');
   const report = h.call<Diagnostics>({ type: 'diagnostics.get' });
-  assert.equal(report.storage.integrity, 'ok'); assert.equal(report.storage.schemaVersion, 10); assert.equal(report.counts.openRequests, 1); assert.equal(report.recentErrors[0].code, 'PROVIDER_ERROR');
+  assert.equal(report.storage.integrity, 'ok'); assert.equal(report.storage.schemaVersion, 11); assert.equal(report.counts.openRequests, 1); assert.equal(report.recentErrors[0].code, 'PROVIDER_ERROR');
   const serialized = JSON.stringify(report); assert.doesNotMatch(serialized, /Private|private-repo|DB_PASSWORD|do-not-export|hidden|transcript|\/Users\//);
   const exported = h.call<StoredExport>({ type: 'diagnostics.export' });
   const bytes = readFileSync(exported.path); assert.equal(createHash('sha256').update(bytes).digest('hex'), exported.sha256);
@@ -91,7 +92,7 @@ test('migration 6 preserves pre-existing requests and task request versions acro
   const h = setup(t); const request = h.create(); h.call({ type: 'task.createFromRequest', requestId: request.id });
   // Reconstruct the exact pre-migration shape in a separate fixture, preserving historical tables.
   const path = join(h.directory, 'legacy.db'); h.store.db.exec(`VACUUM INTO '${path.replaceAll("'", "''")}'`);
-  const legacy = new Database(path); legacy.exec('DROP TRIGGER immutable_request_revision_update;DROP TRIGGER immutable_request_revision_delete;DROP TABLE request_revisions;DROP TABLE dependency_requests;DROP TABLE application_settings;DROP TABLE initialization_runs;ALTER TABLE agent_runs DROP COLUMN implementation_started;DELETE FROM schema_migrations WHERE version>=6'); legacy.close();
+  const legacy = new Database(path); removeScopeDesignSchema(legacy); legacy.exec('DROP TRIGGER immutable_request_revision_update;DROP TRIGGER immutable_request_revision_delete;DROP TABLE request_revisions;DROP TABLE dependency_requests;DROP TABLE application_settings;DROP TABLE initialization_runs;ALTER TABLE agent_runs DROP COLUMN implementation_started;DELETE FROM schema_migrations WHERE version>=6'); legacy.close();
   const migrated = new Store(path); const snapshot = migrated.snapshot();
   assert.equal(snapshot.requestRevisions.length, 1); assert.equal(migrated.requestForTask(snapshot.tasks[0]).title, 'Private feature title');
   assert.equal(migrated.db.pragma('foreign_key_check').length, 0); migrated.close();
@@ -107,7 +108,9 @@ test('starting a saved request creates one task and plans immediately without ap
   const duplicate = h.service.dispatch({ type: 'request.startTask', requestId: id, expectedVersion: 1, provider: 'fake' });
   assert.equal(duplicate.ok, false);
   assert.equal(h.snapshot().tasks.length, 1);
-  assert.equal(h.snapshot().plans.length, 1);
+  assert.equal(h.snapshot().plans.length, 0);
+  assert.equal(h.snapshot().scopes.length, 1);
+  assert.equal(h.snapshot().designs.length, 1);
 });
 test('starting requests rejects stale or archived inputs and reuses an existing unstarted task', t => {
   const h = setup(t), { id } = h.create();
@@ -161,6 +164,7 @@ test('application limits validate, persist through restart, and survive backups'
 test('schema 7 databases gain default application limits without changing project configuration', t => {
   const h = setup(t);
   const before = h.store.db.prepare('SELECT config_json FROM projects').get();
+  removeScopeDesignSchema(h.store.db);
   h.store.db.exec('DROP TABLE dependency_requests; DROP TABLE application_settings; DELETE FROM schema_migrations WHERE version>=8;');
   const migrated = new Store(join(h.directory, 'factory.db'));
   try {

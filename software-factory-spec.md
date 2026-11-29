@@ -70,9 +70,11 @@ This is a **personal** project. The Codex adapter must use an officially documen
 - **Project:** Local Git repository and configuration (allowed commands, default branch, providers, limits).
 - **Request:** Human-submitted goal with description, type, priority, attachments/references, optional acceptance criteria.
 - **Task:** Scoped deliverable linked to one Request, state, assignee policy, proposed plan, approved plan revision, worktree/branch, final outcome.
+- **Scope Revision:** Immutable problem/scope assessment with questions, blockers, independent 0–2 complexity/risk scores, rationales and repository evidence.
+- **Design Revision:** Immutable proposal tied to the exact scope revision/digest; one option at complexity 0–1, two complete alternatives at complexity 2, or findings returned to planning.
 - **Plan Revision:** Immutable proposal snapshot (summary, steps, assumptions, risks, files/areas, test strategy, questions, estimated scope). Each revision gets its own number.
-- **Approval:** Human action against a specific task, gate (`plan` or `final`), and exact artifact revision/digest, with actor, action, feedback, and timestamp.
-- **Agent Run:** One provider execution attempt for a stage (`plan`, `implement`, `review`, `repair`), tracking inputs, provider session reference, process, result, exit code, and timestamps.
+- **Approval:** Human action against a specific task, gate (`plan`, `design` feedback, or `final`), and exact artifact revision/digest, with actor, action, feedback, and timestamp.
+- **Agent Run:** One provider execution attempt for a stage (`plan`, `design`, `implement`, `review`, `repair`), tracking inputs, provider session reference, process, result, exit code, and timestamps.
 - **Workspace:** Task-specific Git worktree, branch, base commit, creation/cleanup status.
 - **Validation Run:** One tool execution, e.g. lint, typecheck, test, build; stores command, duration, exit code, redacted logs.
 - **Review:** Versioned report against a specific commit/diff, structured findings, severity, and verdict.
@@ -85,7 +87,7 @@ Each Request initially produces **one Task**, unless the user manually splits it
 
 ### Agent identity
 
-“Planner,” “Implementer,” and “Reviewer” are **roles**, not autonomous permanent personalities. A role is performed by a provider session with stage-specific instructions and permissions. A task may be reassigned to another provider after a run ends. Never require one provider's opaque session ID to reconstruct durable task state.
+“Planner,” “Designer,” “Implementer,” and “Reviewer” are **roles**, not autonomous permanent personalities. A role is performed by a provider session with stage-specific instructions and permissions. A task may be reassigned to another provider after a run ends. Never require one provider's opaque session ID to reconstruct durable task state.
 
 ---
 
@@ -97,12 +99,16 @@ Each Request initially produces **one Task**, unless the user manually splits it
 INBOX
   └─ assign ─→ PLANNING
                   ├─ needs input ─→ PLANNING_BLOCKED ── answer ─→ PLANNING
-                  ├─ plan ready ─→ PLAN_REVIEW
+                  ├─ scope ready ─→ DESIGNING
+                  │                    ├─ proposal ready ─→ PLAN_REVIEW
+                  │                    ├─ scope/score issue ─→ PLANNING
+                  │                    └─ second return without input ─→ BLOCKED
                   └─ error ─→ FAILED
 PLAN_REVIEW
-  ├─ request changes ─→ PLANNING
+  ├─ request design changes ─→ DESIGNING
+  ├─ revise scope/scores ─→ PLANNING
   ├─ reject ─→ REJECTED
-  └─ approve(plan revision N) ─→ QUEUED_FOR_BUILD
+  └─ approve exact design + selected option ─→ QUEUED_FOR_BUILD
 QUEUED_FOR_BUILD ─→ BUILDING
 BUILDING
   ├─ error / permission blocker ─→ BLOCKED
@@ -118,11 +124,14 @@ REPAIRING
   ├─ changes complete ─→ VALIDATING
   └─ retry budget exhausted ─→ BLOCKED
 FINAL_REVIEW
-  ├─ request changes ─→ REPAIRING (or PLANNING if scope changed)
+  ├─ request changes within approved scope ─→ REPAIRING
+  ├─ material new scope ─→ revised request and new task
   ├─ reject ─→ REJECTED
   └─ accept exact reviewed commit ─→ ACCEPTED
 ACCEPTED ── user-authorized merge ─→ MERGED
 ```
+
+New tasks capture workflow version 2. Existing tasks retain their original planning/plan-approval workflow. `PLAN_REVIEW` is displayed as **Design review**; approval materializes the chosen design into the existing exact execution-plan artifact. See [ADR 0009](docs/architecture-decisions/0009-scope-and-design-workflow.md) for scoring, feedback, model selection and migration details.
 
 **Additional orthogonal run status:** `queued | starting | running | waiting_permission | stopping | succeeded | failed | interrupted | cancelled`. Do not overload task statuses to represent low-level worker state.
 
@@ -131,7 +140,7 @@ ACCEPTED ── user-authorized merge ─→ MERGED
 1. Only the workflow engine transitions task state; renderer/UI cannot write statuses directly.
 2. `PLAN_REVIEW → QUEUED_FOR_BUILD` requires a human `approve` decision against the **current** plan revision, with its digest unchanged.
 3. `BUILDING` requires that a valid approval exists and is bound to the currently approved plan revision. The workflow engine creates the workspace **after** that check.
-4. If requirements change materially after approval, invalidate the plan approval and return to `PLANNING` or `PLAN_REVIEW`.
+4. Before implementation starts, scope/design revisions invalidate approval and require fresh planning/design review. After implementation starts, material scope changes require a revised request and new task; repairs stay within approved scope.
 5. Every implementation or repair that changes the commit invalidates prior validation/review results. `FINAL_REVIEW` requires both check and review evidence for the **current HEAD**.
 6. `FINAL_REVIEW → ACCEPTED` requires human acceptance of the exact commit and evidence bundle shown. New commits invalidate acceptance.
 7. `MERGED` requires explicit user intent and verification that the accepted commit is still the merge candidate. Final sign-off **does not** silently merge or deploy.
@@ -337,7 +346,9 @@ The interface is illustrative; production implementation should use runtime vali
 
 All stage prompts include: task ID, project context, acceptance criteria, **approved** plan (for implementation/review), workspace path, allowed tools, denied actions, output schema and stop conditions.
 
-**Planner output** (schema-validate):
+**Version-two planner/designer outputs:** use `scopeAssessmentSchema` and `designResultSchema` from the shared contracts. Planning produces scope and independent complexity/risk scores, not implementation steps. Ready scope automatically starts design. Design depth follows complexity; risk affects advisory validation guidance while configured checks remain required. Complexity 2 produces exactly two viable complete plans and requires explicit human selection. Questions/blockers prevent handoff, and designer issues return to planning with a two-return pause.
+
+**Legacy planner / selected execution plan output** (schema-validate; selected version-two plans additionally include scope, architecture and exact provenance):
 
 ```json
 {

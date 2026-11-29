@@ -35,7 +35,7 @@ export class Store {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
     const current = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null };
-    if ((current.version ?? 0) > 10) throw new Error('Database schema is newer than this service');
+    if ((current.version ?? 0) > 11) throw new Error('Database schema is newer than this service');
     if (!current.version) this.transaction(() => {
       this.db.exec(migration);
       this.db.prepare('INSERT INTO schema_migrations VALUES (1, ?)').run(new Date().toISOString());
@@ -111,6 +111,28 @@ export class Store {
         BEGIN SELECT RAISE(ABORT, 'Events are append-only except final task logs'); END;
         INSERT INTO schema_migrations VALUES (10, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
     });
+    if ((current.version ?? 0) < 11) this.transaction(() => {
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN workflow_version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE tasks ADD COLUMN current_scope_revision_id TEXT REFERENCES scope_revisions(id);
+        ALTER TABLE tasks ADD COLUMN current_design_revision_id TEXT REFERENCES design_revisions(id);
+        ALTER TABLE tasks ADD COLUMN design_return_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tasks ADD COLUMN selected_option_id TEXT;
+        CREATE TABLE scope_revisions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), revision_number INTEGER NOT NULL,
+          body_json TEXT NOT NULL, sha256_digest TEXT NOT NULL, created_by_run_id TEXT NOT NULL REFERENCES agent_runs(id), created_at TEXT NOT NULL, UNIQUE(task_id,revision_number));
+        CREATE TABLE design_revisions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), revision_number INTEGER NOT NULL,
+          scope_revision_id TEXT NOT NULL REFERENCES scope_revisions(id), scope_digest TEXT NOT NULL, body_json TEXT NOT NULL,
+          sha256_digest TEXT NOT NULL, created_by_run_id TEXT NOT NULL REFERENCES agent_runs(id), created_at TEXT NOT NULL, UNIQUE(task_id,revision_number));
+        ALTER TABLE questions ADD COLUMN scope_revision_id TEXT REFERENCES scope_revisions(id);
+        CREATE TRIGGER immutable_scope_update BEFORE UPDATE ON scope_revisions BEGIN SELECT RAISE(ABORT, 'Scope revisions are immutable'); END;
+        CREATE TRIGGER immutable_scope_delete BEFORE DELETE ON scope_revisions BEGIN SELECT RAISE(ABORT, 'Scope revisions are immutable'); END;
+        CREATE TRIGGER immutable_design_update BEFORE UPDATE ON design_revisions BEGIN SELECT RAISE(ABORT, 'Design revisions are immutable'); END;
+        CREATE TRIGGER immutable_design_delete BEFORE DELETE ON design_revisions BEGIN SELECT RAISE(ABORT, 'Design revisions are immutable'); END;
+        INSERT INTO schema_migrations VALUES (11, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
+      for (const project of this.db.prepare('SELECT id,config_json FROM projects').all() as Project[]) {
+        const config = JSON.parse(project.config_json);
+        if (config.designModel === undefined) this.db.prepare('UPDATE projects SET config_json=? WHERE id=?').run(JSON.stringify({ ...config, designModel: config.planningModel ?? null }), project.id);
+      }
+    });
   }
   applicationSettings(): ApplicationSettings {
     const row = this.db.prepare('SELECT body_json FROM application_settings WHERE id=1').get() as { body_json: string };
@@ -147,6 +169,8 @@ export class Store {
   snapshot(): Snapshot {
     const events = this.db.prepare('SELECT * FROM (SELECT * FROM events ORDER BY sequence DESC LIMIT 100) ORDER BY sequence').all() as DomainEvent[];
     return {
+      scopes: this.db.prepare('SELECT * FROM scope_revisions ORDER BY task_id,revision_number').all() as import('../../../../packages/contracts/src/index.js').ScopeRevision[],
+      designs: this.db.prepare('SELECT * FROM design_revisions ORDER BY task_id,revision_number').all() as import('../../../../packages/contracts/src/index.js').DesignRevision[],
       projects: this.db.prepare('SELECT * FROM projects ORDER BY created_at').all() as Project[],
       requests: this.db.prepare('SELECT * FROM requests ORDER BY created_at DESC').all() as Request[],
       requestRevisions: this.db.prepare('SELECT * FROM request_revisions ORDER BY request_id,version').all() as RequestRevision[],

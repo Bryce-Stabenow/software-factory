@@ -23,6 +23,8 @@ const threadId = 'fixture-thread';
 const turnId = 'fixture-turn';
 let prompt = '';
 let reviewing = false;
+let scoping = false;
+let designing = false;
 let implementing = false;
 let cwd;
 let verificationAvailable = false;
@@ -30,9 +32,15 @@ let dependencyAvailable = false;
 let dependencyDigest;
 let dependencyDecisionSeen = false;
 const plan = () => ({ summary: 'Add a formal greeting', assumptions: ['Existing behavior stays the default'], questions: mode === 'questions' && prompt.includes('Clarification answers: []') ? ['Should the formal prefix be configurable?'] : [], steps: ['Update greeting.ts', 'Add coverage'], affectedAreas: ['greeting.ts'], acceptanceCriteria: ['The old call still works'], testStrategy: ['Add unit tests'], risks: ['Tests have not run'] });
+const scope = () => ({ problem: 'Add an optional formal greeting', desiredBehavior: 'Preserve default callers and support formal greetings', acceptanceCriteria: (() => { try { return JSON.parse(prompt.split('Request: ')[1].split('\n')[0]).acceptanceCriteria; } catch { return ['The old call still works']; } })(), inScope: ['Formal greeting'], outOfScope: [], assumptions: [], affectedAreas: ['greeting.ts'], existingBehavior: ['Default greeting'], questions: mode === 'questions' && prompt.includes('Clarification answers: []') ? ['Should the formal prefix be configurable?'] : [], blockers: [], issues: [], complexity: { value: mode === 'scope-high' ? 2 : 0, rationale: 'Fixture assessment of coordination', evidence: ['greeting.ts'] }, risk: { value: 1, rationale: 'Preserve callers', evidence: ['greeting.ts'] } });
+const design = () => {
+  let assessment;
+  try { assessment = JSON.parse(prompt.split('Current scope: ')[1].split('\n')[0]).body; } catch { assessment = scope(); }
+  return { outcome: 'design', summary: 'Greeting architecture', findings: [], recommendedOptionId: 'option-0', comparison: 'Optional parameter versus policy object: simplicity versus extensibility.', options: Array.from({ length: assessment.complexity.value === 2 ? 2 : 1 }, (_, i) => ({ id: `option-${i}`, title: i ? 'Policy object' : 'Optional parameter', architecture: i ? 'Introduce a policy object' : 'Extend existing function', interfaces: ['Keep default invocation compatible'], effort: i ? 'Medium' : 'Small', compatibility: 'Preserve default callers', migration: 'No migration', maintenance: 'Existing conventions', tradeoffs: [i ? 'More extensible with indirection' : 'Simpler but less extensible'], plan: { ...plan(), questions: [], acceptanceCriteria: assessment.acceptanceCriteria, steps: [i ? 'Add policy object' : 'Add optional formal flag'], testStrategy: ['Regression test existing calls and run configured checks'] } })) };
+};
 const complete = () => {
   if (mode === 'hang' || mode === 'permission') return;
-  const text = mode === 'invalid' ? '{invalid' : JSON.stringify(implementing ? { summary: 'Updated greeting through the worktree tool', limitations: [], blocked: mode === 'implementation-blocked' } : reviewing ? { commitSha: 'a'.repeat(40), verdict: 'pass', summary: 'Independent fixture review', findings: [] } : plan());
+  const text = mode === 'invalid' ? '{invalid' : JSON.stringify(implementing ? { summary: 'Updated greeting through the worktree tool', limitations: [], blocked: mode === 'implementation-blocked' } : reviewing ? { commitSha: 'a'.repeat(40), verdict: 'pass', summary: 'Independent fixture review', findings: [] } : scoping ? scope() : designing ? design() : plan());
   send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'message', type: 'agentMessage', text } } });
   send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: ['failed', 'schema-rejected'].includes(mode) ? 'failed' : 'completed', items: [], error: mode === 'schema-rejected' ? { message: 'Invalid schema for response_format: required must include every key in properties. Missing blocked. invalid_json_schema' } : mode === 'failed' ? { message: '[REDACTED]' } : null } } });
 };
@@ -110,7 +118,7 @@ lines.on('line', line => {
   }
   if (frame.method === 'turn/start') {
     assertStrictSchema(frame.params.outputSchema);
-    assert.deepEqual(frame.params.sandboxPolicy, implementing ? { type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } : { type: 'readOnly', networkAccess: false }); reviewing = !!frame.params.outputSchema.properties.verdict; if (!reviewing && !implementing) assert.ok(frame.params.outputSchema.properties.questions); else if (reviewing) assert.match(frame.params.input[0].text, /Review commit/);
+    assert.deepEqual(frame.params.sandboxPolicy, implementing ? { type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } : { type: 'readOnly', networkAccess: false }); reviewing = !!frame.params.outputSchema.properties.verdict; scoping = !!frame.params.outputSchema.properties.problem; designing = !!frame.params.outputSchema.properties.outcome; if (!reviewing && !implementing) assert.ok(frame.params.outputSchema.properties.questions || frame.params.outputSchema.properties.outcome); else if (reviewing) assert.match(frame.params.input[0].text, /Review commit/);
     prompt = frame.params.input[0].text;
     if (mode === 'exit') { process.exit(0); return; }
     send({ id: frame.id, result: { turn: { id: turnId } } });

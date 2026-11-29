@@ -1,4 +1,4 @@
-import type { Plan, Request } from '../../../../packages/contracts/src/index.js';
+import type { ScopeAssessment, DesignResult, Plan, Request } from '../../../../packages/contracts/src/index.js';
 
 export interface AgentAdapter {
   readonly id: string;
@@ -10,6 +10,17 @@ export interface AgentAdapter {
 export class FakeAgent implements AgentAdapter {
   readonly id = 'fake';
   health() { return { available: true, simulation: true }; }
+  assess(request: Request, feedback: string[]): ScopeAssessment {
+    return { problem: request.body, desiredBehavior: request.title, acceptanceCriteria: JSON.parse(request.acceptance_criteria_json).length ? JSON.parse(request.acceptance_criteria_json) : [request.title],
+      inScope: [request.title], outOfScope: [], assumptions: ['Simulation: no repository was inspected.', ...feedback], affectedAreas: [], existingBehavior: [], questions: [], blockers: [], issues: ['Simulated scores are not repository assessments.'],
+      complexity: { value: 0, rationale: 'Simulated localized change.', evidence: ['Simulation fixture; no repository inspected.'] }, risk: { value: 0, rationale: 'Simulated low risk.', evidence: ['Simulation fixture; no repository inspected.'] } };
+  }
+  design(scope: ScopeAssessment): DesignResult {
+    return { outcome: 'design', summary: 'Simulated design; no repository inspected.', findings: [], recommendedOptionId: 'simulation', comparison: '', options: [{
+      id: 'simulation', title: 'Simulated approach', architecture: 'Use the existing application structure (simulation).', interfaces: [], effort: 'Small (simulation)', compatibility: 'Preserve behavior (simulation)', migration: 'None identified in simulation', maintenance: 'Follow existing conventions (simulation)', tradeoffs: ['No repository analysis was performed.'],
+      plan: { summary: scope.desiredBehavior, assumptions: scope.assumptions, questions: [], steps: ['Implement the scoped behavior.', 'Check the acceptance criteria.'], affectedAreas: scope.affectedAreas, acceptanceCriteria: scope.acceptanceCriteria, testStrategy: ['Run all configured project checks and focused acceptance checks.'], risks: ['Simulation cannot authorize real execution.'] },
+    }] };
+  }
   plan(request: Request, feedback: string[]): Plan {
     return {
       summary: `Proposed approach: ${request.title}`,

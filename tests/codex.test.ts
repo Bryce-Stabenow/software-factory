@@ -127,6 +127,8 @@ function setup(t: { after: (fn: () => unknown) => void }, mode = 'success', time
   const project = call<{ id: string }>({ type: 'project.add', name: 'Fixture', path: repo });
   const request = call<{ id: string }>({ type: 'request.create', projectId: project.id, title: 'Formal greeting', body: 'Plan an optional prefix.', kind: 'feature', priority: 'normal', acceptanceCriteria: ['Default stays unchanged'] });
   const task = call<Task>({ type: 'task.createFromRequest', requestId: request.id });
+  // Historical workflow compatibility: this fixture predates scope/design.
+  store.db.prepare('UPDATE tasks SET workflow_version=1 WHERE id=?').run(task.id);
   const snapshot = () => call<Snapshot>({ type: 'snapshot' });
   return { directory, repo, store, planner, service, task, call, snapshot, assign: () => call<Task>({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: 'codex' }) };
 }

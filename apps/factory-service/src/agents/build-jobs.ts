@@ -319,6 +319,7 @@ Base: ${workspace.base_sha}
 Approved revision: ${plan.id}
 Approved SHA-256: ${plan.sha256_digest}
 Plan: ${plan.body_json}
+Scope scores and risk-based validation guidance are part of the selected plan context. All configured checks remain required regardless of risk. Guidance adds no new service-enforced gates.
 Request: ${JSON.stringify({ title: request.title, body: request.body, acceptanceCriteria: JSON.parse(request.acceptance_criteria_json) })}
 Configured verification: ${JSON.stringify(config.validationCommands)}
 Defects and human feedback: ${JSON.stringify(failures)}`),
@@ -356,6 +357,7 @@ Task: ${task.id}
 Commit: ${details.currentHead}
 Base: ${details.reviewBaseSha}
 Approved plan: ${plan.body_json}
+Risk-based validation guidance is advisory; do not block solely because a recommended checklist item was omitted. Assess concrete defects and evidence gaps under the existing review rules.
 Request: ${request.body}
 Acceptance criteria: ${request.acceptance_criteria_json}
 Full changed files: ${JSON.stringify(details.changedFiles)}

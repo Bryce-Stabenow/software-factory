@@ -23,7 +23,7 @@ export class Operations {
       storage: { schemaVersion: (db.prepare('SELECT MAX(version) AS n FROM schema_migrations').get() as { n: number }).n, integrity, databaseBytes: bytes(join(this.dataDir, 'factory.db')), walBytes: bytes(join(this.dataDir, 'factory.db-wal')), availableBytes },
       counts: { projects: count('SELECT COUNT(*) AS n FROM projects'), openRequests: count("SELECT COUNT(*) AS n FROM requests WHERE status='open'"), archivedRequests: count("SELECT COUNT(*) AS n FROM requests WHERE status='archived'"), tasks: group('tasks'), runs: group('agent_runs'), eventCursor: count('SELECT COALESCE(MAX(sequence),0) AS n FROM events'), staleHeartbeats: stale.n },
       provider: { checked: provider.available || provider.authenticated || provider.message !== 'Not checked. Check the local Codex CLI connection in Settings.', available: provider.available, authenticated: provider.authenticated },
-      recentErrors: errors.map(error => ({ stage: /^(plan|implement|validate|review|repair)$/.test(error.stage) ? error.stage : 'other', code: /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'OTHER', count: error.count })),
+      recentErrors: errors.map(error => ({ stage: /^(plan|design|implement|validate|review|repair)$/.test(error.stage) ? error.stage : 'other', code: /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : 'OTHER', count: error.count })),
       notices: [
         ...(integrity !== 'ok' ? ['Database integrity needs attention. Preserve a backup and stop workers before recovery.'] : []),
         ...(availableBytes !== null && availableBytes < 1024 ** 3 ? ['Less than 1 GiB of disk space is available.'] : []),

@@ -28,7 +28,7 @@ function payload(event: DomainEvent): Record<string, unknown> {
 }
 const checkpointMessages: Record<string, string> = {
   PLANNING_BLOCKED: 'needs answers to planner questions.',
-  PLAN_REVIEW: 'needs plan approval.',
+  PLAN_REVIEW: 'needs design approval.',
   FINAL_REVIEW: 'needs final review.',
 };
 export function classifyNotification(event: DomainEvent): Attention | null {

@@ -1,10 +1,10 @@
 export type StatusColor = 'neutral' | 'primary' | 'info' | 'success' | 'warning' | 'error';
 export function statusMeta(status: string): { label: string; icon: string; color: StatusColor } {
-  const label = status.toLowerCase().split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
-  if (['PLAN_REVIEW','FINAL_REVIEW'].includes(status)) return { label, icon: 'i-lucide-circle-dot', color: 'warning' };
+  const label = status === 'PLAN_REVIEW' ? 'Design review' : status.toLowerCase().split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
+  if (['PLAN_REVIEW','FINAL_REVIEW','changes_requested'].includes(status)) return { label, icon: 'i-lucide-circle-dot', color: 'warning' };
   if (['ACCEPTED','MERGED','passed','succeeded'].includes(status)) return { label, icon: 'i-lucide-circle-check', color: 'success' };
   if (['BLOCKED','FAILED','REJECTED','failed','timed_out','stale'].includes(status)) return { label, icon: 'i-lucide-circle-alert', color: 'error' };
-  if (['BUILDING','VALIDATING','REPAIRING','PLANNING','CODE_REVIEW','running','starting'].includes(status)) return { label, icon: 'i-lucide-loader-circle', color: 'primary' };
+  if (['BUILDING','VALIDATING','REPAIRING','PLANNING','DESIGNING','CODE_REVIEW','running','starting'].includes(status)) return { label, icon: 'i-lucide-loader-circle', color: 'primary' };
   if (['CANCELLED','cancelled','interrupted'].includes(status)) return { label, icon: 'i-lucide-circle-x', color: 'neutral' };
   return { label, icon: 'i-lucide-circle-dashed', color: 'neutral' };
 }

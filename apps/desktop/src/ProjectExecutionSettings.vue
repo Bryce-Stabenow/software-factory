@@ -28,7 +28,7 @@ async function load() {
   try {
     const result = await command<RepositoryConfigurationState>({ type: 'project.configuration.get', projectId: props.project.id });
     state.value = result;
-    defaults.value = { provider: result.local.provider, planningModel: result.local.planningModel, implementationModel: result.local.implementationModel, reviewModel: result.local.reviewModel };
+    defaults.value = { provider: result.local.provider, planningModel: result.local.planningModel, designModel: result.local.designModel, implementationModel: result.local.implementationModel, reviewModel: result.local.reviewModel };
     enabled.value = result.local.executionEnabled; trusted.value = result.local.trustedRepository;
     networkAllowed.value = result.local.initializationNetworkAllowed; network.value = result.configuration?.worktree_init.network ?? false;
     timeout.value = result.local.implementationTimeoutMs / 60000;
@@ -92,6 +92,7 @@ async function save() {
       <div v-show="tab === 'local'" data-panel="local" id="project-panel-local" role="tabpanel" aria-labelledby="project-tab-local" class="project-settings-panel">
       <UFormField label="Default planner"><USelect v-model="defaults.provider" :items="[{ label: 'Codex', value: 'codex' }, { label: 'Simulation', value: 'fake' }]" :disabled="busy" class="w-full" /></UFormField>
       <ModelSelection :model-value="defaults.planningModel" @update:model-value="defaults.planningModel = $event ?? null" label="Planning model" :health="health" :disabled="busy" />
+      <ModelSelection :model-value="defaults.designModel" @update:model-value="defaults.designModel = $event ?? null" label="Design model" :health="health" :disabled="busy" />
       <ModelSelection :model-value="defaults.implementationModel" @update:model-value="defaults.implementationModel = $event ?? null" label="Implementation & repair model" :health="health" :disabled="busy" />
       <ModelSelection :model-value="defaults.reviewModel" @update:model-value="defaults.reviewModel = $event ?? null" label="Independent review model" :health="health" :disabled="busy" />
       <UButton color="neutral" variant="ghost" :disabled="busy" @click="emit('refresh')">Refresh models</UButton>

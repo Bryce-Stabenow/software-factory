@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../../apps/factory-service/src/persistence/store.js';
 import { FactoryService } from '../../apps/factory-service/src/service.js';
+import { assessment, proposal } from '../scope-design-fixtures.js';
 import { WorkspaceFiles } from '../../apps/factory-service/src/git/workspace-files.js';
 import { git } from '../../apps/factory-service/src/git/workspaces.js';
 import type { ReviewAdapter, ImplementationAdapter, PlannerAdapter } from '../../apps/factory-service/src/agents/codex.js';
 import type { ValidationAdapter, ValidationInput } from '../../apps/factory-service/src/checks/validation.js';
-import type { Command, ExecutionConfig, Snapshot, Task, WorkspaceDetails } from '../../packages/contracts/src/index.js';
+import type { ScopeAssessment, Command, ExecutionConfig, Snapshot, Task, WorkspaceDetails } from '../../packages/contracts/src/index.js';
 
 // Each test owns its service, database, repository, and worktrees.
 export const original = 'exports.greet = (name) => `Hello, ${name}!`;\n';
@@ -30,7 +31,7 @@ export class FixtureValidator implements ValidationAdapter {
     });
   }
 }
-export async function setup(t: { after: (fn: () => unknown) => void }, options: { hang?: boolean; implementer?: ImplementationAdapter; reviewer?: ReviewAdapter; validator?: ValidationAdapter; commands?: ExecutionConfig['validationCommands']; enabled?: boolean; models?: { planningModel: string; implementationModel: string; reviewModel: string } } = {}) {
+export async function setup(t: { after: (fn: () => unknown) => void }, options: { workflowVersion?: 1 | 2; scope?: ScopeAssessment; hang?: boolean; implementer?: ImplementationAdapter; reviewer?: ReviewAdapter; validator?: ValidationAdapter; commands?: ExecutionConfig['validationCommands']; enabled?: boolean; models?: { planningModel: string; implementationModel: string; reviewModel: string } } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'factory-build-')), repo = join(directory, 'repository');
   execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore' });
   writeFileSync(join(repo, 'greeting.cjs'), original);
@@ -39,7 +40,7 @@ export async function setup(t: { after: (fn: () => unknown) => void }, options: 
   const mainHead = git(repo, ['rev-parse', 'HEAD']).trim();
   writeFileSync(join(repo, 'keep-dirty.txt'), 'Never overwrite my main checkout.\n');
   let implementationCalls = 0;
-  const planner: PlannerAdapter = { async health() { return { available: true, authenticated: true, message: 'Fixture' }; }, async plan(input) { if (options.models) assert.equal(input.model, options.models.planningModel); return { summary: 'Add optional formal greeting', assumptions: [], questions: [], steps: ['Update greeting.cjs', 'Validate backward compatibility'], affectedAreas: ['greeting.cjs'], acceptanceCriteria: ['Default greeting stays unchanged'], testStrategy: ['Run greeting tests'], risks: [] }; } };
+  const planner: PlannerAdapter = { async assess() { return options.scope ?? assessment(); }, async design() { return proposal(options.scope ?? assessment()); }, async health() { return { available: true, authenticated: true, message: 'Fixture' }; }, async plan(input) { if (options.models) assert.equal(input.model, options.models.planningModel); return { summary: 'Add optional formal greeting', assumptions: [], questions: [], steps: ['Update greeting.cjs', 'Validate backward compatibility'], affectedAreas: ['greeting.cjs'], acceptanceCriteria: ['Default greeting stays unchanged'], testStrategy: ['Run greeting tests'], risks: [] }; } };
   const implementer: ImplementationAdapter = { async implement(input) {
     implementationCalls++;
     const tools = new WorkspaceFiles(input.cwd, input.guard);
@@ -65,10 +66,12 @@ export async function setup(t: { after: (fn: () => unknown) => void }, options: 
   const makeTask = async (title = 'Formal greeting') => {
     const { id: requestId } = call<{ id: string }>({ type: 'request.create', projectId, title, body: 'Implement an optional formal greeting without changing the default.', kind: 'feature', priority: 'normal', acceptanceCriteria: ['The original call still works'] });
     const task = call<Task>({ type: 'task.createFromRequest', requestId });
+    // Existing build regressions exercise legacy captured plans; v2 has dedicated end-to-end coverage.
+    if (options.workflowVersion !== 2) store.db.prepare('UPDATE tasks SET workflow_version=1 WHERE id=?').run(task.id);
     call({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: 'codex', ...options.models });
     await service.planning.idle(); return snapshot().tasks.find(item => item.id === task.id)!;
   };
-  const approve = (task: Task) => { const plan = snapshot().plans.find(plan => plan.task_id === task.id)!; return call<Task>({ type: 'task.reviewPlan', taskId: task.id, expectedVersion: task.version, revisionId: plan.id, digest: plan.sha256_digest, action: 'approve' }); };
+  const approve = (task: Task) => { if (task.workflow_version === 2) { const design = snapshot().designs.find(item => item.id === task.current_design_revision_id)!; return call<Task>({ type: 'task.reviewDesign', taskId: task.id, expectedVersion: task.version, revisionId: design.id, digest: design.sha256_digest, optionId: JSON.parse(design.body_json).options.at(-1).id, action: 'approve' }); } const plan = snapshot().plans.find(plan => plan.task_id === task.id)!; return call<Task>({ type: 'task.reviewPlan', taskId: task.id, expectedVersion: task.version, revisionId: plan.id, digest: plan.sha256_digest, action: 'approve' }); };
   const resume = (task: Task, stage: 'implement' | 'validate', details?: WorkspaceDetails) => {
     details ??= call<WorkspaceDetails>({ type: 'workspace.inspect', taskId: task.id });
     return call<Task>({ type: 'task.resume', taskId: task.id, expectedVersion: task.version, stage, expectedHead: details.currentHead, expectedWorkspaceDigest: details.workspaceDigest });

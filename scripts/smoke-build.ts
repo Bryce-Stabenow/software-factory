@@ -36,8 +36,8 @@ try {
   console.log(JSON.stringify({ step: 'real-plan', status: snapshot.tasks[0].status }));
   assert.equal(snapshot.tasks[0].status, 'PLAN_REVIEW', JSON.stringify(snapshot.runs));
   assert.equal(snapshot.workspaces.length, 0, 'No worktree may be created before approval');
-  const plan = snapshot.plans[0];
-  call({ type: 'task.reviewPlan', taskId: task.id, expectedVersion: snapshot.tasks[0].version, revisionId: plan.id, digest: plan.sha256_digest, action: 'approve' });
+  const plan = snapshot.designs[0];
+  call({ type: 'task.reviewDesign', taskId: task.id, expectedVersion: snapshot.tasks[0].version, revisionId: plan.id, digest: plan.sha256_digest, optionId: JSON.parse(plan.body_json).options[0].id, action: 'approve' });
   await service.builds.idle(); snapshot = call<Snapshot>({ type: 'snapshot' });
   console.log(JSON.stringify({ step: 'real-build', task: snapshot.tasks[0].status, reason: snapshot.tasks[0].reason, runs: snapshot.runs.map(run => ({ stage: run.stage, status: run.status, error: run.error_code })), checks: snapshot.validations.map(check => ({ status: check.status, exitCode: check.exit_code, reason: check.reason, log: check.log_text })) }));
   assert.equal(snapshot.tasks[0].status, 'FINAL_REVIEW');

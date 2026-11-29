@@ -10,7 +10,7 @@ export function needsAttention(status: TaskStatus, pendingDependency = false): b
 export interface BoardColumn { name: string; statuses: TaskStatus[] }
 export const boardColumns: BoardColumn[] = [
   { name: 'Inbox', statuses: ['INBOX'] }, { name: 'Planning', statuses: ['PLANNING', 'PLANNING_BLOCKED'] },
-  { name: 'Plan review', statuses: ['PLAN_REVIEW'] }, { name: 'Build & verify', statuses: ['QUEUED_FOR_BUILD', 'BUILDING', 'VALIDATING', 'REPAIRING'] },
+  { name: 'Designing', statuses: ['DESIGNING'] }, { name: 'Design review', statuses: ['PLAN_REVIEW'] }, { name: 'Build & verify', statuses: ['QUEUED_FOR_BUILD', 'BUILDING', 'VALIDATING', 'REPAIRING'] },
   { name: 'Code review', statuses: ['CODE_REVIEW'] }, { name: 'Final review', statuses: ['FINAL_REVIEW'] },
   { name: 'Done', statuses: ['ACCEPTED', 'MERGED'] }, { name: 'Needs attention', statuses: ['FAILED', 'BLOCKED'] },
   { name: 'Rejected', statuses: ['REJECTED'] }, { name: 'Cancelled', statuses: ['CANCELLED'] },

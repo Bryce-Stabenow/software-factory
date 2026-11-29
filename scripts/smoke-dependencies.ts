@@ -5,18 +5,21 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Command, Snapshot, Task } from '../packages/contracts/src/index.js';
+import type { ScopeAssessment, Command, Snapshot, Task } from '../packages/contracts/src/index.js';
 import { Store } from '../apps/factory-service/src/persistence/store.js';
 import { FactoryService } from '../apps/factory-service/src/service.js';
 import { git } from '../apps/factory-service/src/git/workspaces.js';
 import { WorkspaceFiles } from '../apps/factory-service/src/git/workspace-files.js';
 
+const scope: ScopeAssessment = { problem: 'Prepare local npm and Cargo fixtures', desiredBehavior: 'Locked offline verification passes', acceptanceCriteria: ['Locked offline checks pass'], inScope: ['Local dependencies'], outOfScope: [], assumptions: [], affectedAreas: ['package.json', 'native/Cargo.toml'], existingBehavior: [], questions: [], blockers: [], issues: [], complexity: { value: 0, rationale: 'Local fixture', evidence: ['package.json', 'native/Cargo.toml'] }, risk: { value: 0, rationale: 'Disposable fixtures', evidence: ['Local dependency fixtures'] } };
 const directory = realpathSync(mkdtempSync(join(tmpdir(), 'kulumin-dependencies-smoke-'))), repo = join(directory, 'repository');
 const store = new Store(join(directory, 'factory.db'));
 const service = new FactoryService(store, {
   dataDir: directory, workspaceRoot: join(directory, 'worktrees'),
   planner: {
     async health() { return { available: true, authenticated: true, message: 'Fixture' }; },
+    async assess() { return scope; },
+    async design() { return { outcome: 'design', summary: 'Prepare local fixtures', options: [{ id: 'fixtures', title: 'Local fixtures', architecture: 'Use local package dependencies', interfaces: [], compatibility: 'Preserve fixture behavior', effort: 'Small', migration: 'None', maintenance: 'Local only', tradeoffs: ['No registry downloads'], plan: { summary: 'Prepare local dependencies', assumptions: [], questions: [], steps: ['Prepare declared dependencies'], affectedAreas: scope.affectedAreas, acceptanceCriteria: scope.acceptanceCriteria, testStrategy: ['Locked offline npm and Cargo checks'], risks: [] } }], comparison: '', recommendedOptionId: 'fixtures', findings: [] }; },
     async plan() { return { summary: 'Use local dependency fixtures', assumptions: [], questions: [], steps: ['Prepare declared dependencies'], affectedAreas: ['package.json', 'native/Cargo.toml'], acceptanceCriteria: ['Offline verification passes'], testStrategy: ['Locked offline npm and Cargo checks'], risks: [] }; },
   },
   implementer: { async implement(input) {
@@ -57,8 +60,8 @@ try {
   let task = call<Task>({ type: 'task.createFromRequest', requestId: request.id });
   call({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: 'codex' });
   await service.planning.idle();
-  task = snapshot().tasks[0]; const plan = snapshot().plans[0];
-  call({ type: 'task.reviewPlan', taskId: task.id, expectedVersion: task.version, revisionId: plan.id, digest: plan.sha256_digest, action: 'approve' });
+  task = snapshot().tasks[0]; const plan = snapshot().designs[0];
+  call({ type: 'task.reviewDesign', taskId: task.id, expectedVersion: task.version, revisionId: plan.id, digest: plan.sha256_digest, optionId: JSON.parse(plan.body_json).options[0].id, action: 'approve' });
   for (let attempt = 0; attempt < 600; attempt++) {
     const state = snapshot();
     for (const pending of state.dependencyRequests.filter(row => row.status === 'pending')) {

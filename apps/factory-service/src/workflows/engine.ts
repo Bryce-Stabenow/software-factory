@@ -1,7 +1,7 @@
 import { resolveExecutionConfiguration, verificationDigest } from '../configuration/repository.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { EvidenceBundle, ErrorCode, Task, TaskStatus } from '../../../../packages/contracts/src/index.js';
-import { planSchema } from '../../../../packages/contracts/src/index.js';
+import { planSchema, executionPlanSchema } from '../../../../packages/contracts/src/index.js';
 import type { Store } from '../persistence/store.js';
 
 export class FactoryError extends Error {
@@ -18,12 +18,12 @@ export function digest(value: unknown): string {
 }
 
 export const transitions: Record<TaskStatus, readonly TaskStatus[]> = {
-  INBOX: ['PLANNING'], PLANNING: ['PLANNING_BLOCKED', 'PLAN_REVIEW', 'FAILED', 'BLOCKED'],
-  PLANNING_BLOCKED: ['PLANNING'], PLAN_REVIEW: ['PLANNING', 'REJECTED', 'QUEUED_FOR_BUILD'],
-  QUEUED_FOR_BUILD: ['BUILDING', 'BLOCKED'], BUILDING: ['BLOCKED', 'VALIDATING', 'FAILED'],
+  INBOX: ['PLANNING'], PLANNING: ['PLANNING_BLOCKED', 'DESIGNING', 'PLAN_REVIEW', 'FAILED', 'BLOCKED'],
+  PLANNING_BLOCKED: ['PLANNING'], DESIGNING: ['PLANNING', 'PLAN_REVIEW', 'FAILED', 'BLOCKED'], PLAN_REVIEW: ['DESIGNING', 'PLANNING', 'REJECTED', 'QUEUED_FOR_BUILD'],
+  QUEUED_FOR_BUILD: ['PLANNING', 'BUILDING', 'BLOCKED'], BUILDING: ['BLOCKED', 'VALIDATING', 'FAILED'],
   VALIDATING: ['REPAIRING', 'CODE_REVIEW', 'BLOCKED', 'FAILED'], CODE_REVIEW: ['VALIDATING', 'REPAIRING', 'FINAL_REVIEW', 'BLOCKED'],
   REPAIRING: ['VALIDATING', 'BLOCKED'], FINAL_REVIEW: ['REPAIRING', 'PLANNING', 'REJECTED', 'ACCEPTED', 'BLOCKED'],
-  ACCEPTED: ['MERGED', 'BLOCKED'], MERGED: [], BLOCKED: ['PLANNING', 'QUEUED_FOR_BUILD', 'ACCEPTED'], FAILED: ['PLANNING', 'QUEUED_FOR_BUILD', 'ACCEPTED'], REJECTED: [], CANCELLED: [],
+  ACCEPTED: ['MERGED', 'BLOCKED'], MERGED: [], BLOCKED: ['DESIGNING', 'PLANNING', 'QUEUED_FOR_BUILD', 'ACCEPTED'], FAILED: ['DESIGNING', 'PLANNING', 'QUEUED_FOR_BUILD', 'ACCEPTED'], REJECTED: [], CANCELLED: [],
 };
 export function assertTransition(from: TaskStatus, to: TaskStatus) {
   const cancellable = !['ACCEPTED', 'MERGED', 'REJECTED', 'CANCELLED'].includes(from);
@@ -43,6 +43,13 @@ export class Workflow {
     if (!task.current_plan_revision_id || task.current_plan_revision_id !== task.approved_plan_revision_id) fail('APPROVAL_REQUIRED', 'The current plan requires human approval.');
     const plan = this.store.plan(task.current_plan_revision_id) ?? fail('APPROVAL_REQUIRED', 'Approved plan is missing.');
     if (digest(JSON.parse(plan.body_json)) !== plan.sha256_digest) fail('STALE_PLAN_REVISION', 'Plan digest changed.');
+    if (task.workflow_version === 2) {
+      const selected = executionPlanSchema.safeParse(JSON.parse(plan.body_json));
+      if (!selected.success || selected.data.provenance.scopeRevisionId !== task.current_scope_revision_id || selected.data.provenance.designRevisionId !== task.current_design_revision_id || selected.data.provenance.optionId !== task.selected_option_id) fail('STALE_PLAN_REVISION', 'Approved design provenance no longer matches this task.');
+      const scope = this.store.db.prepare('SELECT sha256_digest,body_json FROM scope_revisions WHERE id=? AND task_id=?').get(task.current_scope_revision_id, task.id) as { sha256_digest: string; body_json: string } | undefined;
+      const design = this.store.db.prepare('SELECT sha256_digest,body_json FROM design_revisions WHERE id=? AND task_id=?').get(task.current_design_revision_id, task.id) as { sha256_digest: string; body_json: string } | undefined;
+      if (!scope || !design || scope.sha256_digest !== selected.data.provenance.scopeDigest || design.sha256_digest !== selected.data.provenance.designDigest || digest(JSON.parse(scope.body_json)) !== scope.sha256_digest || digest(JSON.parse(design.body_json)) !== design.sha256_digest) fail('STALE_PLAN_REVISION', 'The scope or design digest changed.');
+    }
     const approval = this.store.db.prepare("SELECT id FROM approvals WHERE task_id=? AND gate='plan' AND action='approve' AND artifact_id=? AND artifact_digest=? AND actor='local-human'").get(task.id, plan.id, plan.sha256_digest);
     if (!approval) fail('APPROVAL_REQUIRED', 'No durable human approval exists for this plan.');
   }
@@ -83,6 +90,7 @@ export class Workflow {
     const plan = planSchema.parse(input);
     return this.store.transaction(() => {
       const task = this.getTask(id, expectedVersion);
+      if (task.workflow_version === 2) fail('INVALID_TRANSITION', 'Scope/design tasks require a scope assessment.');
       if (task.status !== 'PLANNING') fail('INVALID_TRANSITION', 'Only a planning task can receive a proposal.');
       const revisionId = randomUUID();
       const count = this.store.db.prepare('SELECT COALESCE(MAX(revision_number),0)+1 AS n FROM plan_revisions WHERE task_id=?').get(id) as { n: number };
@@ -96,6 +104,7 @@ export class Workflow {
   reviewPlan(id: string, version: number, revisionId: string, expectedDigest: string, action: 'approve' | 'request_changes' | 'reject', feedback: string) {
     return this.store.transaction(() => {
       const task = this.getTask(id, version);
+      if (task.workflow_version === 2) fail('INVALID_TRANSITION', 'Review the current design and explicitly select an option.');
       if (task.status !== 'PLAN_REVIEW') fail('INVALID_TRANSITION', 'Task is not awaiting plan review.');
       if (revisionId !== task.current_plan_revision_id) fail('STALE_PLAN_REVISION', 'Only the current plan can be reviewed.');
       const plan = this.store.plan(revisionId) ?? fail('NOT_FOUND', 'Plan not found');

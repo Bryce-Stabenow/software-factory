@@ -1,0 +1,58 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import type { Command, DesignResult, DesignRevision, Question, ScopeAssessment, ScopeRevision, Task } from '../../../packages/contracts/src/index';
+const props = defineProps<{ tab: 'scope' | 'design'; task: Task; scopes: ScopeRevision[]; designs: DesignRevision[]; questions: Question[]; busy: boolean; hasBuildRun: boolean; workerActive: boolean; simulation: boolean }>();
+const emit = defineEmits<{ command: [command: Command] }>();
+const scopeRevision = computed(() => props.scopes.find(item => item.id === props.task.current_scope_revision_id));
+const scope = computed<ScopeAssessment | null>(() => scopeRevision.value ? JSON.parse(scopeRevision.value.body_json) : null);
+const designRevision = computed(() => props.designs.find(item => item.id === props.task.current_design_revision_id));
+const design = computed<DesignResult | null>(() => designRevision.value ? JSON.parse(designRevision.value.body_json) : null);
+const answers = ref<Record<string, string>>({}), feedback = ref(''), choice = ref('');
+watch([() => props.task.id, () => props.task.current_design_revision_id], () => { choice.value = ''; feedback.value = ''; }, { immediate: true });
+watch(() => props.task.current_scope_revision_id, () => { answers.value = {}; });
+const openQuestions = computed(() => props.questions.filter(item => item.scope_revision_id === props.task.current_scope_revision_id && item.status === 'open'));
+const canRevise = computed(() => !props.hasBuildRun && !props.workerActive && ['PLANNING_BLOCKED', 'PLAN_REVIEW', 'BLOCKED', 'FAILED', 'QUEUED_FOR_BUILD'].includes(props.task.status));
+const scoreLabel = (value: number) => ['Low', 'Medium', 'High'][value] + ` (${value})`;
+function review(action: 'approve' | 'request_changes' | 'reject') {
+  if (!designRevision.value) return;
+  emit('command', { type: 'task.reviewDesign', taskId: props.task.id, expectedVersion: props.task.version, revisionId: designRevision.value.id, digest: designRevision.value.sha256_digest, optionId: choice.value || undefined, action, feedback: feedback.value });
+}
+function reviseScope() { emit('command', { type: 'task.reviseScope', taskId: props.task.id, expectedVersion: props.task.version, feedback: feedback.value }); }
+</script>
+<template>
+  <div v-if="tab === 'scope'">
+    <template v-if="scope && scopeRevision">
+      <div class="plan-revision-heading"><UBadge color="neutral" variant="subtle">Scope revision {{ scopeRevision.revision_number }}</UBadge><UBadge v-if="simulation" color="neutral" variant="outline">Simulation</UBadge></div>
+      <h3 class="setup-section-title">Problem</h3><p class="plan-summary">{{ scope.problem }}</p>
+      <h3 class="setup-section-title">Desired behavior</h3><p>{{ scope.desiredBehavior }}</p>
+      <div class="scope-score-grid"><article v-for="key in ['complexity', 'risk'] as const" :key="key" class="design-option-card"><h3 class="capitalize">{{ key }} · {{ scope[key] ? scoreLabel(scope[key]!.value) : 'Unassessed' }}</h3><p>{{ scope[key]?.rationale ?? 'A final score is required before design.' }}</p><ul class="text-list"><li v-for="item in scope[key]?.evidence ?? []" :key="item">{{ item }}</li></ul><small v-if="task.status === 'PLANNING_BLOCKED'">Provisional while scope is blocked.</small></article></div>
+      <section v-for="[label, values] in [['Acceptance criteria', scope.acceptanceCriteria], ['In scope', scope.inScope], ['Out of scope', scope.outOfScope], ['Existing behavior', scope.existingBehavior], ['Affected areas', scope.affectedAreas], ['Assumptions', scope.assumptions], ['Unresolved blockers', scope.blockers], ['Considerations', scope.issues]] as [string, string[]][]" :key="label" class="issue-section"><h3>{{ label }}</h3><ul class="text-list"><li v-for="item in values" :key="item">{{ item }}</li><li v-if="!values.length" class="text-muted">None reported.</li></ul></section>
+      <form v-if="task.status === 'PLANNING_BLOCKED' && openQuestions.length" class="approval-card request-form" @submit.prevent="emit('command', { type: 'task.answerQuestions', taskId: task.id, expectedVersion: task.version, scopeRevisionId: scopeRevision.id, answers: openQuestions.map(item => ({ questionId: item.id, answer: answers[item.id] ?? '' })) })"><h3>Clarify the scope</h3><UFormField v-for="item in openQuestions" :key="item.id" :label="item.prompt" required><UTextarea v-model="answers[item.id]" :rows="2" required class="w-full" /></UFormField><UButton type="submit" :loading="busy" :disabled="workerActive || openQuestions.some(item => !answers[item.id]?.trim())">Answer &amp; reassess</UButton></form>
+      <section v-if="questions.some(item => item.status === 'answered')" class="issue-section"><h3>Answered questions</h3><article v-for="item in questions.filter(item => item.status === 'answered')" :key="item.id" class="history-item"><strong>{{ item.prompt }}</strong><p>{{ item.answer }}</p></article></section>
+      <UCollapsible class="evidence-disclosure"><UButton color="neutral" variant="ghost" trailing-icon="i-lucide-chevron-down" class="disclosure-trigger">Scope history · {{ scopes.length }} revisions</UButton><template #content><article v-for="item in scopes.slice().reverse()" :key="item.id" class="history-item"><strong>Revision {{ item.revision_number }}</strong><pre class="scope-history-text">{{ JSON.stringify(JSON.parse(item.body_json), null, 2) }}</pre><code class="artifact-digest">{{ item.sha256_digest }}</code></article></template></UCollapsible>
+    </template>
+    <div v-else class="tab-empty"><h3>No scope assessment yet</h3><p>Planning will clarify the request and assess complexity and risk.</p></div>
+  </div>
+  <div v-else>
+    <template v-if="design && designRevision">
+      <div class="plan-revision-heading"><UBadge color="neutral" variant="subtle">Design revision {{ designRevision.revision_number }}</UBadge><UBadge color="neutral" variant="outline">Scope revision {{ scopes.find(item => item.id === designRevision!.scope_revision_id)?.revision_number }}</UBadge><UBadge v-if="simulation" color="neutral" variant="outline">Simulation</UBadge></div>
+      <p class="plan-summary">{{ design.summary }}</p>
+      <UAlert v-if="design.outcome === 'return_to_planning'" color="warning" variant="subtle" title="Returned to planning" :description="design.findings.join('\n')" />
+      <p v-if="design.comparison" class="design-comparison">{{ design.comparison }}</p>
+      <div v-if="design.options.length" class="design-options-grid" :class="{ 'has-alternatives': design.options.length === 2 }" role="group" aria-label="Implementation design options">
+        <article v-for="option in design.options" :key="option.id" class="design-option-card" :class="{ selected: choice === option.id || task.selected_option_id === option.id }">
+          <div class="plan-revision-heading"><h3>{{ option.title }}</h3><UBadge v-if="design.recommendedOptionId === option.id" color="neutral" variant="subtle">Designer recommendation</UBadge><UBadge v-if="task.selected_option_id === option.id" color="success" variant="subtle">Approved choice</UBadge></div>
+          <label v-if="task.status === 'PLAN_REVIEW' && design.options.length === 2" class="design-choice"><input v-model="choice" type="radio" :name="'design-' + designRevision.id" :value="option.id" :disabled="busy || workerActive" /> Select {{ option.title }}</label>
+          <h4>Architecture</h4><p>{{ option.architecture }}</p><p>{{ option.plan.summary }}</p>
+          <section v-for="[label, values] in [['Implementation steps', option.plan.steps], ['Interfaces & data flow', option.interfaces], ['Affected areas', option.plan.affectedAreas], ['Acceptance criteria', option.plan.acceptanceCriteria], ['Validation guidance', option.plan.testStrategy], ['Assumptions', option.plan.assumptions], ['Risks', option.plan.risks], ['Trade-offs', option.tradeoffs]] as [string, string[]][]" :key="label" class="issue-section"><h4>{{ label }}</h4><ol v-if="label === 'Implementation steps'" class="text-list"><li v-for="item in values" :key="item">{{ item }}</li></ol><ul v-else class="text-list"><li v-for="item in values" :key="item">{{ item }}</li><li v-if="!values.length" class="text-muted">None reported.</li></ul></section>
+          <dl class="design-tradeoffs"><template v-for="[label, value] in [['Effort', option.effort], ['Compatibility', option.compatibility], ['Migration', option.migration], ['Maintenance', option.maintenance]]" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></template></dl>
+        </article>
+      </div>
+      <p v-if="design.options.length" class="field-note">Risk adjusts recommended validation. All configured project checks remain required.</p>
+      <section v-if="task.status === 'PLAN_REVIEW'" class="approval-card"><h3>Your authorization</h3><p>{{ design.options.length === 2 ? 'Explicitly select one complete design before approving it.' : 'Review this design before approving implementation.' }} Approval covers this exact scope and design revision. {{ simulation ? 'Simulation cannot authorize real execution.' : 'Implementation starts when execution is enabled.' }}</p><UFormField label="Feedback" hint="Required for changes or rejection"><UTextarea v-model="feedback" :rows="3" class="w-full" /></UFormField><div class="action-row"><UButton :loading="busy" :disabled="workerActive || design.options.length === 2 && !choice" @click="review('approve')">{{ design.options.length === 2 ? 'Approve selected design' : 'Approve design' }}</UButton><UButton color="neutral" variant="outline" :disabled="busy || workerActive || !feedback.trim()" @click="review('request_changes')">Request design changes</UButton><UButton color="neutral" variant="outline" :disabled="busy || workerActive || !feedback.trim()" @click="reviseScope">Revise scope or scores</UButton><UButton color="error" variant="ghost" :disabled="busy || workerActive || !feedback.trim()" @click="review('reject')">Reject</UButton></div></section>
+    </template>
+    <div v-else class="tab-empty"><h3>No current design yet</h3><p>{{ task.status === 'DESIGNING' ? 'The designer is preparing an architectural proposal from the scoped request.' : 'Design follows a ready scope assessment. Earlier proposals remain in history.' }}</p></div>
+    <UCollapsible v-if="designs.length" class="evidence-disclosure"><UButton color="neutral" variant="ghost" trailing-icon="i-lucide-chevron-down" class="disclosure-trigger">Design history · {{ designs.length }} revisions</UButton><template #content><article v-for="item in designs.slice().reverse()" :key="item.id" class="history-item"><strong>Design revision {{ item.revision_number }} · {{ JSON.parse(item.body_json).outcome === 'return_to_planning' ? 'Returned to planning' : 'Proposal' }}</strong><p>{{ JSON.parse(item.body_json).summary }}</p><ul class="text-list"><li v-for="finding in JSON.parse(item.body_json).findings" :key="finding">{{ finding }}</li></ul><pre class="scope-history-text">{{ JSON.stringify(JSON.parse(item.body_json), null, 2) }}</pre><code class="artifact-digest">{{ item.sha256_digest }}</code></article></template></UCollapsible>
+  </div>
+  <section v-if="canRevise && (tab === 'scope' || task.status !== 'PLAN_REVIEW')" class="approval-card"><h3>Revise scope or scores</h3><p>Give the planner direction. A new assessment regenerates the design and clears any prior approval.</p><UFormField label="Direction for the planner" required><UTextarea v-model="feedback" :rows="3" class="w-full" /></UFormField><UButton :loading="busy" :disabled="!feedback.trim()" @click="reviseScope">Revise scope or scores</UButton></section>
+</template>

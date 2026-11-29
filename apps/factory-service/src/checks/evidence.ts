@@ -1,5 +1,6 @@
 import { resolveExecutionConfiguration, verificationDigest } from '../configuration/repository.js';
 import { randomUUID } from 'node:crypto';
+import { executionPlanSchema } from '../../../../packages/contracts/src/index.js';
 import type { EvidenceBundle, Review, Task, Project, InitializationRun } from '../../../../packages/contracts/src/index.js';
 import type { Store } from '../persistence/store.js';
 import type { WorkspaceManager } from '../git/workspaces.js';
@@ -34,6 +35,9 @@ export function approvedVerificationEvidence(store: Store, taskId: string, head:
 // IDs alone never authorize acceptance: contents, configuration, and HEAD must match.
 export class EvidenceManager {
   constructor(private store: Store, private workspaces: WorkspaceManager) {}
+  private selectedContext(task: Task, body: string) {
+    return task.workflow_version === 2 ? { executionPlan: executionPlanSchema.parse(JSON.parse(body)) } : {};
+  }
   body(task: Task) {
     const details = this.workspaces.inspect(task);
     if (details.dirty || details.currentHead !== details.head_sha || details.truncated) fail('STALE_EVIDENCE', 'Final evidence requires the clean recorded HEAD and a complete captured diff.');
@@ -64,7 +68,7 @@ export class EvidenceManager {
     if (approvedChecks.some(check => check.status !== 'passed' || check.exitCode !== 0)) fail('STALE_EVIDENCE', 'Approved supplemental verification failed or is stale. Resolve it before normal acceptance.');
     const manualChecks = manualVerificationEvidence(this.store, task, details.currentHead);
     if (manualChecks.some(check => check.status !== 'passed')) fail('STALE_EVIDENCE', 'Human-reported verification failed, was not run, or is stale. Resolve it before normal acceptance.');
-    return { ...(manualChecks.length ? { manualChecks } : {}), ...(approvedChecks.length ? { approvedChecks } : {}), ...(initialization ? { repositoryDigest: config.repositoryDigest, initialization: { id: initialization.id, configDigest: initialization.config_digest, results: JSON.parse(initialization.results_json) } } : {}), taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, checks, review: { id: review.id, runId: review.run_id, verdict: review.verdict, findings: JSON.parse(review.findings_json), summary: review.summary }, reviewHistory, implementations, requestedChanges: decisions };
+    return { ...this.selectedContext(task, plan.body_json), ...(manualChecks.length ? { manualChecks } : {}), ...(approvedChecks.length ? { approvedChecks } : {}), ...(initialization ? { repositoryDigest: config.repositoryDigest, initialization: { id: initialization.id, configDigest: initialization.config_digest, results: JSON.parse(initialization.results_json) } } : {}), taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, checks, review: { id: review.id, runId: review.run_id, verdict: review.verdict, findings: JSON.parse(review.findings_json), summary: review.summary }, reviewHistory, implementations, requestedChanges: decisions };
   }
   // Override evidence reports failed/missing checks honestly. It relaxes quality
   // gates only; the approved plan, clean commit, complete diff and digest remain bound.
@@ -96,7 +100,7 @@ export class EvidenceManager {
     const initializations = this.store.db.prepare('SELECT id,status,reason,config_digest,results_json,log_text FROM initialization_runs WHERE task_id=? ORDER BY rowid').all(task.id);
     const approvedChecks = approvedVerificationEvidence(this.store, task.id, details.currentHead);
     const manualChecks = manualVerificationEvidence(this.store, task, details.currentHead);
-    return { ...(manualChecks.length ? { manualChecks } : {}), ...(approvedChecks.length ? { approvedChecks } : {}), mode: 'override' as const, taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, configurationDigest: digest(JSON.parse(project.config_json)), configurationError, checks, validations, initializations, failures, pipelineBlocker, implementations, review: review ? { id: review.id, verdict: review.verdict, status: review.status, findings: JSON.parse(review.findings_json), summary: review.summary } : null, reviewHistory };
+    return { ...this.selectedContext(task, plan.body_json), ...(manualChecks.length ? { manualChecks } : {}), ...(approvedChecks.length ? { approvedChecks } : {}), mode: 'override' as const, taskId: task.id, planId: plan.id, planDigest: plan.sha256_digest, baseSha: details.reviewBaseSha, commitSha: details.currentHead, workspaceDigest: details.workspaceDigest, changedFiles: details.changedFiles, diff: details.diff, configurationDigest: digest(JSON.parse(project.config_json)), configurationError, checks, validations, initializations, failures, pipelineBlocker, implementations, review: review ? { id: review.id, verdict: review.verdict, status: review.status, findings: JSON.parse(review.findings_json), summary: review.summary } : null, reviewHistory };
   }
   create(task: Task, override = false) {
     const body = override ? this.overrideBody(task) : this.body(task), id = randomUUID();

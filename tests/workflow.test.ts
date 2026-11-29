@@ -21,6 +21,8 @@ function harness(t: { after: (fn: () => void) => void }) {
   const { id: projectId } = call<{ id: string }>({ type: 'project.add', name: 'Fixture', path: repo });
   const { id: requestId } = call<{ id: string }>({ type: 'request.create', projectId, title: 'Add a feature', body: 'Deliver a small change.', kind: 'feature', priority: 'normal', acceptanceCriteria: ['It works'] });
   const task = call<Task>({ type: 'task.createFromRequest', requestId });
+  // Historical workflow compatibility: this fixture predates scope/design.
+  store.db.prepare('UPDATE tasks SET workflow_version=1 WHERE id=?').run(task.id);
   return {
     call, task, repo,
     get store() { return store; }, get service() { return service; },
@@ -148,7 +150,7 @@ test('project defaults persist and both start paths capture mixed overrides', t 
   const state = h.call<import('../packages/contracts/src/index.js').RepositoryConfigurationState>({ type: 'project.configuration.get', projectId: initial.id });
   assert.equal(state.local.reviewModel, 'review-id');
   const task = h.call<Task>({ type: 'task.assign', taskId: h.task.id, expectedVersion: h.task.version, planningModel: null, reviewModel: 'override-review' });
-  assert.deepEqual(JSON.parse(task.provider_policy_json), { provider: 'fake', planningModel: null, implementationModel: 'build-id', reviewModel: 'override-review', requestVersion: 1 });
+  assert.deepEqual(JSON.parse(task.provider_policy_json), { provider: 'fake', planningModel: null, designModel: null, implementationModel: 'build-id', reviewModel: 'override-review', requestVersion: 1 });
   const request = h.call<{ id: string }>({ type: 'request.create', projectId: initial.id, title: 'Inherited start', body: 'Use defaults.', kind: 'feature', priority: 'normal', acceptanceCriteria: [] });
   const started = h.call<Task>({ type: 'request.startTask', requestId: request.id, expectedVersion: 1 });
   assert.equal(JSON.parse(started.provider_policy_json).planningModel, 'plan-id');

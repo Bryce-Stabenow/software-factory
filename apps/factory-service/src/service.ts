@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import { taskPolicySchema, defaultAgentSettings, agentDefaultsSchema, resolveAgentDefaults, commandSchema, executionConfigSchema, repositoryConfigurationSchema, localProjectSettingsSchema, type Command, type Project, type Request, type Response } from '../../../packages/contracts/src/index.js';
 import { Store } from './persistence/store.js';
 import { digest, FactoryError, fail, Workflow } from './workflows/engine.js';
+import { ScopeDesign } from './workflows/scope-design.js';
 import { FakeAgent } from './agents/fake.js';
 import { PlanningJobs } from './agents/planning-jobs.js';
 import type { ReviewAdapter, ImplementationAdapter, PlannerAdapter } from './agents/codex.js';
@@ -24,6 +25,7 @@ import { redactLog } from './checks/validation.js';
 
 export class FactoryService {
   readonly workflow: Workflow;
+  readonly scopeDesign: ScopeDesign;
   readonly pool: RunPool;
   readonly adapter = new FakeAgent();
   readonly planning: PlanningJobs;
@@ -35,6 +37,7 @@ export class FactoryService {
   private codexHealth: ProviderHealth = { id: 'codex', available: false, authenticated: false, message: 'Not checked. Check the local Codex CLI connection in Settings.' };
   constructor(readonly store: Store, options: { planner?: PlannerAdapter; implementer?: ImplementationAdapter; validator?: ValidationAdapter; reviewer?: ReviewAdapter; dataDir?: string; workspaceRoot?: string } = {}) {
     this.workflow = new Workflow(store);
+    this.scopeDesign = new ScopeDesign(store, this.workflow);
     const dataDir = options.dataDir ?? resolve('.factory/service'), pool = this.pool = new RunPool(store.applicationSettings().workerLimit);
     this.operations = new Operations(store, dataDir);
     this.planning = new PlanningJobs(store, this.workflow, dataDir, options.planner, pool);
@@ -243,7 +246,7 @@ export class FactoryService {
         let task = this.store.db.prepare('SELECT * FROM tasks WHERE request_id=?').get(request.id) as import('../../../packages/contracts/src/index.js').Task | undefined;
         if (task && task.status !== 'INBOX') fail('CONFLICT', 'This request already has a started task. Open its issue to follow progress or retry.');
         task ??= this.execute({ type: 'task.createFromRequest', requestId: request.id }) as import('../../../packages/contracts/src/index.js').Task;
-        return this.execute({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: command.provider, planningModel: command.planningModel, implementationModel: command.implementationModel, reviewModel: command.reviewModel });
+        return this.execute({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: command.provider, planningModel: command.planningModel, designModel: command.designModel, implementationModel: command.implementationModel, reviewModel: command.reviewModel });
       });
       case 'task.createFromRequest': return this.store.transaction(() => {
         const request = this.store.db.prepare('SELECT * FROM requests WHERE id=?').get(command.requestId) as Request | undefined;
@@ -251,17 +254,29 @@ export class FactoryService {
         if (request.status === 'archived') fail('INVALID_TRANSITION', 'Restore the archived request before creating a task.');
         if (this.store.db.prepare('SELECT id FROM tasks WHERE request_id=?').get(request.id)) fail('CONFLICT', 'This request already has a task.');
         const id = randomUUID();
-        this.store.db.prepare("INSERT INTO tasks (id,request_id,project_id,title,status,provider_policy_json,created_at,updated_at) VALUES (?,?,?,?,'INBOX',?,?,?)").run(id, request.id, request.project_id, request.title, JSON.stringify({ ...defaultAgentSettings, requestVersion: request.version }), now, now);
+        this.store.db.prepare("INSERT INTO tasks (id,request_id,project_id,title,status,provider_policy_json,workflow_version,created_at,updated_at) VALUES (?,?,?,?,'INBOX',?,2,?,?)").run(id, request.id, request.project_id, request.title, JSON.stringify({ ...defaultAgentSettings, requestVersion: request.version }), now, now);
         this.store.event('task.created', request.project_id, id, { requestId: request.id, requestVersion: request.version });
         return this.workflow.getTask(id);
       });
       case 'task.assign': return this.store.transaction(() => {
         const task = this.workflow.getTask(command.taskId);
+        if (task.workflow_version === 2 && task.status !== 'INBOX') fail('INVALID_TRANSITION', 'Use stage retry or scope/design feedback for an already started task.');
         const project = this.store.db.prepare('SELECT * FROM projects WHERE id=?').get(task.project_id) as Project;
         const policy = resolveAgentDefaults(agentDefaultsSchema.parse({ ...defaultAgentSettings, ...JSON.parse(project.config_json) }), command);
         this.workflow.transition(command.taskId, command.expectedVersion, 'PLANNING', 'task.assigned');
         this.store.db.prepare('UPDATE tasks SET provider_policy_json=? WHERE id=?').run(JSON.stringify(taskPolicySchema.parse({ ...JSON.parse(task.provider_policy_json), ...policy })), task.id);
         return policy.provider === 'codex' ? this.planning.enqueue(task.id) : this.plan(task.id);
+      });
+      case 'task.reviseScope': return this.store.transaction(() => {
+        const task = this.scopeDesign.reviseScope(command.taskId, command.expectedVersion, command.feedback);
+        return JSON.parse(task.provider_policy_json).provider === 'codex' ? this.planning.enqueue(task.id) : this.plan(task.id);
+      });
+      case 'task.reviewDesign': return this.store.transaction(() => {
+        const task = this.scopeDesign.review(command.taskId, command.expectedVersion, command.revisionId, command.digest, command.optionId, command.action, command.feedback ?? '');
+        if (command.action === 'request_changes') return JSON.parse(task.provider_policy_json).provider === 'codex' ? this.planning.enqueue(task.id) : this.plan(task.id);
+        const project = this.store.db.prepare('SELECT * FROM projects WHERE id=?').get(task.project_id) as Project;
+        if (command.action === 'approve' && JSON.parse(task.provider_policy_json).provider === 'codex' && executionConfig(project).executionEnabled) return this.builds.enqueue(task.id, task.version);
+        return task;
       });
       case 'task.reviewPlan': return this.store.transaction(() => {
         const task = this.workflow.reviewPlan(command.taskId, command.expectedVersion, command.revisionId, command.digest, command.action, command.feedback ?? '');
@@ -315,17 +330,26 @@ export class FactoryService {
           try { process.kill(previous.process_pid, 0); fail('CONFLICT', 'A previous provider process may still be alive. Stop it before retrying.'); }
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
         }
-        this.workflow.transition(task.id, task.version, 'PLANNING', 'task.retried');
-        if (command.planningModel !== undefined) this.store.db.prepare('UPDATE tasks SET provider_policy_json=? WHERE id=?').run(JSON.stringify({ ...JSON.parse(task.provider_policy_json), planningModel: command.planningModel }), task.id);
+        if (task.workflow_version === 2 && (task.design_return_count ?? 0) >= 2) fail('INVALID_TRANSITION', 'Provide direction using Revise scope or scores before retrying.');
+        const last = this.store.db.prepare("SELECT stage FROM agent_runs WHERE task_id=? AND stage IN ('plan','design') ORDER BY rowid DESC LIMIT 1").get(task.id) as { stage: string } | undefined;
+        const stage = task.workflow_version === 2 && last?.stage === 'design' ? 'design' : 'plan';
+        if (command.stage && command.stage !== stage || stage === 'plan' && command.designModel !== undefined || stage === 'design' && command.planningModel !== undefined) fail('INVALID_INPUT', 'Retry must match the failed stage and its model setting.');
+        this.workflow.transition(task.id, task.version, stage === 'design' ? 'DESIGNING' : 'PLANNING', 'task.retried');
+        const model = stage === 'design' ? command.designModel : command.planningModel;
+        if (model !== undefined) this.store.db.prepare('UPDATE tasks SET provider_policy_json=? WHERE id=?').run(JSON.stringify({ ...JSON.parse(task.provider_policy_json), [stage === 'design' ? 'designModel' : 'planningModel']: model }), task.id);
         return JSON.parse(task.provider_policy_json).provider === 'codex' ? this.planning.enqueue(task.id) : this.plan(task.id);
       });
       case 'task.answerQuestions': return this.store.transaction(() => {
         const task = this.workflow.getTask(command.taskId, command.expectedVersion);
         if (task.status !== 'PLANNING_BLOCKED') fail('INVALID_TRANSITION', 'This task is not awaiting clarification.');
-        const questions = this.store.db.prepare("SELECT * FROM questions WHERE task_id=? AND plan_revision_id=? AND status='open'").all(task.id, task.current_plan_revision_id) as Question[];
-        if (command.answers.length !== questions.length || new Set(command.answers.map(answer => answer.questionId)).size !== questions.length || command.answers.some(answer => !questions.some(question => question.id === answer.questionId))) fail('INVALID_INPUT', 'Answer every open question from the current plan revision exactly once.');
+        if (task.workflow_version === 2 && (!command.scopeRevisionId || command.scopeRevisionId !== task.current_scope_revision_id)) fail('STALE_PLAN_REVISION', 'Answer questions from the current scope assessment.');
+        const questions = task.workflow_version === 2
+          ? this.store.db.prepare("SELECT * FROM questions WHERE task_id=? AND scope_revision_id=? AND status='open'").all(task.id, task.current_scope_revision_id) as Question[]
+          : this.store.db.prepare("SELECT * FROM questions WHERE task_id=? AND plan_revision_id=? AND status='open'").all(task.id, task.current_plan_revision_id) as Question[];
+        if (!questions.length || command.answers.length !== questions.length || new Set(command.answers.map(answer => answer.questionId)).size !== questions.length || command.answers.some(answer => !questions.some(question => question.id === answer.questionId))) fail('INVALID_INPUT', 'Answer every open question from the current revision exactly once.');
         for (const answer of command.answers) this.store.db.prepare("UPDATE questions SET answer=?,status='answered',answered_at=? WHERE id=?").run(answer.answer, now, answer.questionId);
-        this.store.event('questions.answered', task.project_id, task.id, { revisionId: task.current_plan_revision_id });
+        if (task.workflow_version === 2) this.store.db.prepare('UPDATE tasks SET design_return_count=0 WHERE id=?').run(task.id);
+        this.store.event('questions.answered', task.project_id, task.id, { revisionId: task.workflow_version === 2 ? task.current_scope_revision_id : task.current_plan_revision_id });
         this.workflow.transition(task.id, task.version, 'PLANNING', 'task.planning_resumed');
         return JSON.parse(task.provider_policy_json).provider === 'codex' ? this.planning.enqueue(task.id) : this.plan(task.id);
       });
@@ -349,29 +373,32 @@ export class FactoryService {
     if (expectedVersion !== undefined && request.version !== expectedVersion) fail('STALE_VERSION', 'The request changed. Refresh before saving.');
     return request;
   }
-  private plan(taskId: string) {
+  private plan(taskId: string): import('../../../packages/contracts/src/index.js').Task {
     const task = this.workflow.getTask(taskId);
     const request = this.store.requestForTask(task);
+    const stage = task.status === 'DESIGNING' ? 'design' : 'plan';
     const runId = randomUUID();
     const attempt = this.store.db.prepare('SELECT COUNT(*)+1 AS n FROM agent_runs WHERE task_id=?').get(taskId) as { n: number };
-    this.store.db.prepare("INSERT INTO agent_runs (id,task_id,stage,provider,status,attempt,started_at) VALUES (?,?,'plan','fake','running',?,?)").run(runId, taskId, attempt.n, new Date().toISOString());
-    this.store.event('run.started', task.project_id, taskId, { runId, stage: 'plan', provider: 'fake', simulation: true });
+    this.store.db.prepare("INSERT INTO agent_runs (id,task_id,stage,provider,status,attempt,started_at) VALUES (?,?,?,'fake','running',?,?)").run(runId, taskId, stage, attempt.n, new Date().toISOString());
+    this.store.event('run.started', task.project_id, taskId, { runId, stage, provider: 'fake', simulation: true });
     const feedback = this.store.db.prepare("SELECT feedback FROM approvals WHERE task_id=? AND action='request_changes' ORDER BY decided_at").all(taskId) as { feedback: string }[];
-    const result = this.workflow.propose(taskId, task.version, this.adapter.plan(request, feedback.map(row => row.feedback)), runId);
+    const result = task.workflow_version !== 2 ? this.workflow.propose(taskId, task.version, this.adapter.plan(request, feedback.map(row => row.feedback)), runId)
+      : stage === 'design' ? this.scopeDesign.design(taskId, task.version, this.adapter.design(this.scopeDesign.scope(task).body), runId)
+      : this.scopeDesign.assess(taskId, task.version, this.adapter.assess(request, feedback.map(row => row.feedback)), runId);
     this.store.db.prepare("UPDATE agent_runs SET status='succeeded', finished_at=?, exit_code=0, summary='Simulated plan generated; no repository inspected.' WHERE id=?").run(new Date().toISOString(), runId);
     this.store.event('run.completed', task.project_id, taskId, { runId, status: 'succeeded' });
-    return result;
+    return task.workflow_version === 2 && ['PLANNING', 'DESIGNING'].includes(result.status) ? this.plan(taskId) : result;
   }
 
   recover() {
     this.builds.recover();
     // The runtime lock gives one service owner. Never resume/spawn a recovered run automatically.
     this.store.transaction(() => {
-      const runs = this.store.db.prepare("SELECT id,task_id FROM agent_runs WHERE stage='plan' AND status IN ('queued','starting','running','waiting_permission','stopping')").all() as { id: string; task_id: string }[];
+      const runs = this.store.db.prepare("SELECT id,task_id FROM agent_runs WHERE stage IN ('plan','design') AND status IN ('queued','starting','running','waiting_permission','stopping')").all() as { id: string; task_id: string }[];
       for (const run of runs) {
         this.store.db.prepare("UPDATE agent_runs SET status='interrupted', finished_at=?, error_code='SERVICE_RESTART', summary='Interrupted; completion was not assumed.' WHERE id=?").run(new Date().toISOString(), run.id);
         const task = this.workflow.getTask(run.task_id);
-        if (task.status === 'PLANNING') this.workflow.transition(task.id, task.version, 'FAILED', 'task.interrupted', 'Planning was interrupted by service shutdown; completion was not assumed.', 'Use Retry planning after checking that the previous provider process has stopped.');
+        if (['PLANNING', 'DESIGNING'].includes(task.status)) this.workflow.transition(task.id, task.version, 'FAILED', 'task.interrupted', 'Planning or design was interrupted by service shutdown; completion was not assumed.', 'Retry the interrupted stage after checking that the previous provider process has stopped.');
         this.store.event('run.interrupted', task.project_id, task.id, { runId: run.id });
       }
     });
