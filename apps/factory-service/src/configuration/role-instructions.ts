@@ -133,7 +133,9 @@ export function writeRoleInstructions(root: string, role: AgentRole, expectedDig
     const result = raw(root, role);
     // rename may change ctime; compare the inode plus the exact bytes after replacement.
     if (parents(root, role) !== parentIdentity || !result || result.digest !== instructionDigest(bytes) || result.identity.split(':').slice(0, 2).join(':') !== tempIdentity.split(':').slice(0, 2).join(':')) fail('CONFLICT', `${roleFilenames[role]} was replaced during save. Reload and inspect the current document.`);
-    if (recovery) { unlinkSync(recovery); recovery = undefined; flushDirectory(directory); }
+    // The installed document is already flushed and verified. Cleanup failure must
+    // not turn a durable save into a failed save after deleting its recovery bytes.
+    if (recovery) { try { unlinkSync(recovery); recovery = undefined; } catch { /* Retain the recovery file. */ } }
     return result.digest;
   } catch (error) {
     const suffix = recovery ? ` Previous content is preserved at ${recovery}. No automatic rollback was performed.` : '';

@@ -221,3 +221,38 @@ See [implementation status](docs/implementation-status.md), [verification record
 `npm run test:dependencies` exercises builder package requests, simulated user approvals, real sandboxed npm/Cargo preparation, generated lockfiles, approved clean npm/Rust verification, exact-commit supplemental evidence, and subsequent configured offline checks. It uses only disposable local dependencies, with no model calls or registry downloads.
 
 `npm run test:builder-protocol` makes one real ephemeral model call to check that Codex accepts the builder’s dependency tool and strict output schema. The probe intentionally returns a blocked result without invoking tools, editing files, installing packages, or consuming attempts on user tasks. Local parsing stays compatible with historical results that omit `blocked`; provider output requires that field explicitly.
+
+## Repository role instructions
+
+Open **Projects → Project settings → Agent role instructions**. The editor identifies the connected repository and selected role. General instructions start read-only: choose **Edit general instructions…** and confirm before changing them. Cancel leaves the text unchanged. Nonessential instructions are immediately editable. **Save role instructions** is independent of execution settings; it does not authorize commands, change models or invalidate completed evidence.
+
+Four UTF-8 YAML documents live in the connected repository:
+
+| Role | File |
+| --- | --- |
+| Scope assessment and legacy planning | `.kulumin/roles/scope-planning.yml` |
+| Architectural design | `.kulumin/roles/design.yml` |
+| Implementation and repair | `.kulumin/roles/implementation.yml` |
+| Independent review | `.kulumin/roles/review.yml` |
+
+Each file has exactly this shape (empty strings are allowed):
+
+```yaml
+version: 1
+general: |
+  Explain trade-offs using examples from this repository.
+nonessential: |
+  Prefer concise explanations.
+```
+
+General instructions replace editable general defaults, and nonessential instructions form a separate section. Mandatory workflow boundaries, scoring/design contracts, output schemas, approvals, permissions, verification and review verdict rules remain application-owned. Role documents are natural-language behavior, never executable scripts or permission grants.
+
+Missing files use defaults shipped with the installed app. Each real invocation captures fresh instructions after scheduler admission and preparation. Uncommitted filesystem changes and Git updates need no activation step, even for queued work, later stages, repair or explicit retries of existing tasks. A running invocation keeps its immutable capture. Review always loads its role from the connected repository; role files changed in a task worktree remain ordinary review evidence. Simulation does not follow custom instructions.
+
+**Restore defaults…** requires confirmation and replaces only the selected role's two sections with the installed app's defaults. Saving or restoring resets general-edit confirmation. Switching role or repository and reloading also reset it. Role saves remain available while work is active or queued, unlike execution settings.
+
+Files are limited to 64 KiB. Unsupported versions, unknown fields, duplicate keys, aliases, tags, malformed UTF-8, NUL bytes, symlinked paths and nonregular files are rejected. Invalid files stop the affected stage before agent action; the app does not silently apply defaults. Edit or restore a readable malformed file in settings. For unreadable/unsafe paths or oversized files, repair the reported filesystem path, then reload and explicitly retry the affected stage. Partial task work remains preserved; an instruction error does not trigger automatic code repair.
+
+Conflicting external edits and failed saves retain the editor draft. Use **Reload / discard draft** explicitly to read the latest file before retrying. Writes recheck file identity and raw bytes around atomic replacement. If a save fails after preserving prior content, the error identifies a private `.role-*.recovery` file in the role directory. Inspect both the current document and that recovery file; no unconditional rollback overwrites newer edits. Local filesystem replacement is optimistic, so coordinate external editors during a save. Do not commit temporary or recovery files.
+
+Run Activity records capture and provider-submission digests, source, catalog version and capture time without raw instructions. Existing credential redaction also applies to submitted role text; submission provenance reports whether redaction changed it. Historical runs retain their original provenance.
