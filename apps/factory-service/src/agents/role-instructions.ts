@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import type { AgentRole, ResolvedRoleInstructions, RoleInstructionDocument } from '../../../../packages/contracts/src/index.js';
 import { redact } from './snapshot.js';
 
-export const roleCatalogVersion = 1;
+export const roleCatalogVersion = 2;
 // Behavioral responsibilities only. Stage contracts and capabilities belong to the application.
 export const roleDefaults: Readonly<Record<AgentRole, Readonly<RoleInstructionDocument>>> = Object.freeze({
-  'scope-planning': Object.freeze({ version: 1, general: 'Define the problem and scope, resolve ambiguity and assess complexity and risk independently. For legacy planning, produce a structured implementation proposal.', nonessential: 'Clearly identify assumptions and missing context.' }),
-  design: Object.freeze({ version: 1, general: 'Design against the supplied scope assessment and explain the architectural approach.', nonessential: 'Compare effort, compatibility, migration, maintenance and principal trade-offs.' }),
-  implementation: Object.freeze({ version: 1, general: 'Implement the human-approved plan. Build on the current worktree and address supplied prior failures and reviewer findings.', nonessential: '' }),
-  review: Object.freeze({ version: 1, general: 'Review the exact supplied commit against the human-approved plan, acceptance criteria, full diff, tests, and security risks.', nonessential: 'Explain concrete evidence for findings and suggest fixes.' }),
+  'scope-planning': Object.freeze({ version: 1, general: 'Start from the user-visible problem and organize the analysis around the requested outcome.', nonessential: 'Clearly identify assumptions and missing context.' }),
+  design: Object.freeze({ version: 1, general: 'Explain architectural choices through component responsibilities and their interactions.', nonessential: 'Compare effort, compatibility, migration, maintenance and principal trade-offs.' }),
+  implementation: Object.freeze({ version: 1, general: 'Build on the current worktree and address supplied prior failures and reviewer findings.', nonessential: '' }),
+  review: Object.freeze({ version: 1, general: 'Look for regressions in edge cases, component interactions, and security-sensitive behavior.', nonessential: 'Keep findings concise and suggested fixes practical.' }),
 });
 export const instructionDigest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 export function captureRole(role: AgentRole, document: RoleInstructionDocument, source: 'defaults' | 'repository', fileDigest: string | null): ResolvedRoleInstructions {

@@ -236,7 +236,7 @@ export class BuildJobs {
     this.store.event('initialization.completed', task.project_id, task.id, { initializationId: id, status: 'succeeded' });
   }
   private assertRepairBudget(task: Task) {
-    const count = this.store.db.prepare("SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage='repair' AND approved_plan_id=? AND (error_code IS NULL OR error_code!='INVALID_IMPLEMENTATION')").get(task.id, task.approved_plan_revision_id) as { n: number };
+    const count = this.store.db.prepare("SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage='repair' AND approved_plan_id=? AND implementation_started=1 AND (error_code IS NULL OR error_code!='INVALID_IMPLEMENTATION')").get(task.id, task.approved_plan_revision_id) as { n: number };
     if (count.n >= 3) fail('REPAIR_LIMIT', 'The three-repair limit for this approved plan is exhausted. Inspect findings and logs; accept with an override or revise the request in a new task if more work is needed.');
   }
   private finishRun(job: BuildJob, status = 'succeeded', message?: string, code?: string) {

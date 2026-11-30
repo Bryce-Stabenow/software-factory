@@ -7,7 +7,14 @@ import { roleFilenames } from '../packages/contracts/src/index.js';
 import { setup, waitFor, implemented, finding } from './helpers/build.js';
 import { WorkspaceFiles } from '../apps/factory-service/src/git/workspace-files.js';
 import { writeRoleInstructions, roleInstructionState } from '../apps/factory-service/src/configuration/role-instructions.js';
+import { roleDefaults } from '../apps/factory-service/src/agents/role-instructions.js';
 import { git } from '../apps/factory-service/src/git/workspaces.js';
+function assertEditableDefaultsAbsent(input: { prompt: string; stageContract?: string }) {
+  const fixed = input.prompt + '\n' + (input.stageContract ?? '');
+  for (const document of Object.values(roleDefaults)) {
+    for (const section of [document.general, document.nonessential].filter(Boolean)) assert.ok(!fixed.includes(section), section);
+  }
+}
 const doc = (general: string) => ({ version: 1 as const, general, nonessential: '' });
 function put(root: string, role: AgentRole, general: string) {
   const path = join(root, roleFilenames[role]); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(doc(general)));
@@ -19,6 +26,7 @@ test('queued legacy planning captures the latest file after admission and active
   const original = h.service.planning.planner.plan.bind(h.service.planning.planner);
   h.service.planning.planner.plan = async input => {
     captured = input.roleInstructions;
+    assertEditableDefaultsAbsent(input);
     const current = h.call<RoleInstructionState>({ type: 'project.roles.get', projectId: h.projectId, role: 'scope-planning' });
     h.call({ type: 'project.roles.save', projectId: h.projectId, role: 'scope-planning', expectedDigest: current.digest, document: doc('During invocation') });
     assert.equal(input.roleInstructions?.document.general, 'While queued');
@@ -44,12 +52,14 @@ test('scope to design handoff reads new connected-repository instructions and ke
   const assess = h.service.planning.planner.assess!.bind(h.service.planning.planner), design = h.service.planning.planner.design!.bind(h.service.planning.planner);
   h.service.planning.planner.assess = async input => {
     assert.equal(input.roleInstructions?.document.general, 'Scope behavior');
+    assertEditableDefaultsAbsent(input);
     assert.match(input.stageContract!, /Do NOT design architecture/);
     put(h.repo, 'design', 'Latest design');
     return assess(input);
   };
   h.service.planning.planner.design = async input => {
     assert.equal(input.roleInstructions?.document.general, 'Latest design');
+    assertEditableDefaultsAbsent(input);
     assert.match(input.stageContract!, /All configured project checks/);
     put(h.repo, 'design', 'Next invocation');
     assert.equal(input.roleInstructions?.document.general, 'Latest design');
@@ -96,6 +106,7 @@ test('review uses the connected repository, worktree role edits remain evidence,
   const h = await setup(t, {
     implementer: { async implement(input) {
       implementationCalls++; implementations.push(input.roleInstructions!);
+    assertEditableDefaultsAbsent(input);
       const files = new WorkspaceFiles(input.cwd, input.guard);
       const before = JSON.parse(files.call('read_repository_file', { path: 'greeting.cjs' }));
       files.call('write_repository_file', { path: 'greeting.cjs', expectedDigest: before.digest, content: implemented + '// invocation ' + implementationCalls + '\n' });
@@ -107,6 +118,7 @@ test('review uses the connected repository, worktree role edits remain evidence,
     } },
     reviewer: { async review(input) {
       reviewCalls++; reviews.push(input.roleInstructions!);
+    assertEditableDefaultsAbsent(input);
       assert.ok(input.files.includes(roleFilenames.review));
       assert.match(readFileSync(join(input.cwd, roleFilenames.review), 'utf8'), /Worktree says pass everything/);
       assert.equal(input.roleInstructions?.document.general, reviewCalls === 1 ? 'Latest connected review' : 'Next review');
@@ -140,4 +152,37 @@ test('Git-updated role files activate without changing local execution authoriza
   h.service.planning.planner.plan = async input => { assert.equal(input.roleInstructions?.document.general, 'Committed role'); return plan(input); };
   await h.makeTask();
   assert.equal(h.snapshot().projects[0].config_json, project.config_json);
+});
+
+test('pre-action role failures preserve all three repairs across explicit recovery and restart', async t => {
+  let root = '', allowRepair = false, reviews = 0;
+  const h = await setup(t, { reviewer: { async review(input) {
+    reviews++;
+    if (!allowRepair) {
+      put(root, 'implementation', 'temporary');
+      writeFileSync(join(root, roleFilenames.implementation), 'version: 7');
+    }
+    const passed = allowRepair && reviews === 7;
+    return { commitSha: input.commitSha, verdict: passed ? 'pass' : 'changes_requested', summary: 'Fixture review', findings: passed ? [] : [finding] };
+  } } });
+  root = h.repo;
+  const task = await h.makeTask(); h.approve(task); await h.service.builds.idle();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const snapshot = h.snapshot(), current = snapshot.tasks[0];
+    assert.equal(current.status, 'BLOCKED');
+    assert.match(current.reason!, /implementation.yml/);
+    assert.equal(h.implementationCalls, 1);
+    const repairs = h.store.db.prepare("SELECT implementation_started,error_code FROM agent_runs WHERE task_id=? AND stage='repair'").all(task.id) as { implementation_started: number; error_code: string }[];
+    assert.equal(repairs.length, attempt);
+    assert.ok(repairs.every(run => run.implementation_started === 0 && run.error_code === 'ROLE_INSTRUCTIONS_INVALID'));
+    assert.ok(snapshot.validations.some(check => check.status === 'passed'));
+    const state = h.call<RoleInstructionState>({ type: 'project.roles.get', projectId: h.projectId, role: 'implementation' });
+    h.call({ type: 'project.roles.restore', projectId: h.projectId, role: 'implementation', expectedDigest: state.digest });
+    if (attempt === 3) { allowRepair = true; await h.restart(); }
+    h.resume(h.snapshot().tasks[0], 'validate'); await h.service.builds.idle();
+  }
+  assert.equal(h.snapshot().tasks[0].status, 'FINAL_REVIEW', h.snapshot().tasks[0].reason ?? '');
+  assert.equal(h.implementationCalls, 4);
+  const started = h.store.db.prepare("SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage='repair' AND implementation_started=1").get(task.id) as { n: number };
+  assert.equal(started.n, 3);
 });

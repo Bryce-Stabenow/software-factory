@@ -1,4 +1,4 @@
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { constants, closeSync, fstatSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isAlias, parseDocument, stringify, visit } from 'yaml';
@@ -38,10 +38,10 @@ function parents(root: string, role: AgentRole, create = false): string | null {
   }
 }
 type Raw = { bytes: Buffer; digest: string; identity: string };
-function raw(root: string, role: AgentRole): Raw | null {
+function raw(root: string, role: AgentRole, filePath = join(root, roleFilenames[role])): Raw | null {
   const beforeParents = parents(root, role);
   if (beforeParents === null) return null;
-  const path = join(root, roleFilenames[role]);
+  const path = filePath;
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) {
@@ -102,18 +102,22 @@ function flushDirectory(path: string) {
 }
 // Synchronous writes serialize service callers; the digest still detects external editors.
 // Checkpoints permit deterministic fault/race tests; they are not exposed through service commands.
-export function writeRoleInstructions(root: string, role: AgentRole, expectedDigest: string | null, document: RoleInstructionDocument, checkpoint?: (point: 'prepared' | 'replacing' | 'replaced') => void) {
+export function writeRoleInstructions(root: string, role: AgentRole, expectedDigest: string | null, document: RoleInstructionDocument, checkpoint?: (point: 'prepared' | 'replacing' | 'installing' | 'displaced' | 'replaced') => void) {
   const parsed = roleInstructionDocumentSchema.parse(document);
   const bytes = Buffer.from(stringify(parsed, { lineWidth: 0 }));
   if (bytes.length > maximumBytes) invalid(role, 'The serialized document exceeds 64 KiB.');
   const path = join(root, roleFilenames[role]), directory = dirname(path);
   if (activeWrites.has(path)) fail('CONFLICT', `${roleFilenames[role]} is being saved. Keep the draft and reload before retrying.`);
   activeWrites.add(path);
-  let temporary: string | undefined, recovery: string | undefined, replaced = false;
+  let temporary: string | undefined, recovery: string | undefined, displaced: string | undefined, displacedDirectory: string | undefined, replaced = false;
+  let parentIdentity: string | null = null;
+  const sameMovedFile = (file: Raw | null, expected: Raw) => file?.digest === expected.digest &&
+    // Moving a pathname changes ctime, but not inode, size or mtime.
+    file.identity.split(':').slice(0, 4).join(':') === expected.identity.split(':').slice(0, 4).join(':');
   try {
     const previous = raw(root, role);
     if ((previous?.digest ?? null) !== expectedDigest) fail('CONFLICT', `${roleFilenames[role]} changed on disk. Keep the draft; reload explicitly before saving again.`);
-    const parentIdentity = parents(root, role, true);
+    parentIdentity = parents(root, role, true);
     temporary = join(directory, `.role-${randomUUID()}.tmp`);
     exclusive(temporary, bytes);
     const tempIdentity = identity(lstatSync(temporary));
@@ -127,24 +131,63 @@ export function writeRoleInstructions(root: string, role: AgentRole, expectedDig
     checkpoint?.('replacing');
     const latest = raw(root, role);
     if (parents(root, role) !== parentIdentity || (latest?.digest ?? null) !== expectedDigest || latest?.identity !== previous?.identity) fail('CONFLICT', `${roleFilenames[role]} changed during save. Reload before retrying.`);
-    renameSync(temporary, path); temporary = undefined; replaced = true;
+    checkpoint?.('installing');
+    if (previous) {
+      // Capture the actual directory entry atomically, including a replacement that
+      // arrived after the last read. A private directory gives rename its own target.
+      displacedDirectory = join(directory, `.role-${role}-${randomUUID()}.displaced`);
+      mkdirSync(displacedDirectory, { mode: 0o700 });
+      const capturedPath = join(displacedDirectory, 'document');
+      try { renameSync(path, capturedPath); }
+      catch (error) {
+        if (missing(error)) fail('CONFLICT', `${roleFilenames[role]} was removed during save. Reload before retrying.`);
+        throw error;
+      }
+      displaced = capturedPath;
+      flushDirectory(displacedDirectory);
+      flushDirectory(directory);
+      if (!sameMovedFile(raw(root, role, displaced), previous)) fail('CONFLICT', `${roleFilenames[role]} changed during save. The displaced edit is preserved.`);
+      checkpoint?.('displaced');
+    }
+    if (parents(root, role) !== parentIdentity) fail('CONFLICT', `${roleFilenames[role]} parent changed during save.`);
+    // link is an atomic no-replace installation. Unlike rename, it cannot destroy
+    // a file created by an external editor after checking or displacing the old one.
+    try { linkSync(temporary, path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('CONFLICT', `${roleFilenames[role]} was created during save. Reload before retrying.`);
+      throw error;
+    }
+    replaced = true;
     flushDirectory(directory);
     checkpoint?.('replaced');
     const result = raw(root, role);
     // rename may change ctime; compare the inode plus the exact bytes after replacement.
     if (parents(root, role) !== parentIdentity || !result || result.digest !== instructionDigest(bytes) || result.identity.split(':').slice(0, 2).join(':') !== tempIdentity.split(':').slice(0, 2).join(':')) fail('CONFLICT', `${roleFilenames[role]} was replaced during save. Reload and inspect the current document.`);
+    if (displaced && previous && !sameMovedFile(raw(root, role, displaced), previous)) fail('CONFLICT', `${roleFilenames[role]} displaced content changed during save. Inspect the preserved edit.`);
+    if (displaced) {
+      unlinkSync(displaced); displaced = undefined;
+      rmdirSync(displacedDirectory!); displacedDirectory = undefined;
+    }
     // The installed document is already flushed and verified. Cleanup failure must
     // not turn a durable save into a failed save after deleting its recovery bytes.
     if (recovery) { try { unlinkSync(recovery); recovery = undefined; } catch { /* Retain the recovery file. */ } }
     return result.digest;
   } catch (error) {
-    const suffix = recovery ? ` Previous content is preserved at ${recovery}. No automatic rollback was performed.` : '';
+    // Restore a displaced entry only if the destination is still absent. This
+    // also restores an unexpected external replacement without overwriting edits.
+    if (displaced) {
+      try { if (parents(root, role) === parentIdentity) { linkSync(displaced, path); flushDirectory(directory); } }
+      catch { /* Keep the captured entry for explicit recovery. */ }
+    }
+    const suffix = (recovery ? ` Previous content is preserved at ${recovery}.` : '') +
+      (displaced ? ` Displaced content is preserved at ${displaced}.` : '') +
+      (recovery || displaced ? ' No newer file was overwritten during recovery.' : '');
     if (error instanceof FactoryError && error.code === 'CONFLICT') fail('CONFLICT', error.message + suffix);
     if (error instanceof FactoryError && !replaced && !recovery) throw error;
     fail('ROLE_WRITE_FAILED', `${roleFilenames[role]} could not be saved durably. Keep your draft, inspect the file and reload before retrying.${suffix}`);
   } finally {
     // Never follow a changed directory to remove a temporary file.
-    if (temporary) { try { if (realpathSync(directory) === directory) unlinkSync(temporary); } catch { /* Leave recoverable artifacts on failure. */ } }
+    if (temporary) { try { if (parents(root, role) === parentIdentity) unlinkSync(temporary); } catch { /* Leave recoverable artifacts on failure. */ } }
     activeWrites.delete(path);
   }
 }
