@@ -20,13 +20,21 @@ mkdirSync(join(target, 'build/Release'), { recursive: true });
 for (const name of ['package.json', 'LICENSE']) copyFileSync(join(sqlite, name), join(target, name));
 cpSync(join(sqlite, 'lib'), join(target, 'lib'), { recursive: true });
 const addon = join(target, 'build/Release/better_sqlite3.node'); copyFileSync(join(sqlite, 'build/Release/better_sqlite3.node'), addon);
+// Bundle the directory-relative role writer alongside the SQLite addon.
+const directorySource = join(root, 'packages/directory-fs');
+const directoryTarget = join(output, 'node_modules/@factory/directory-fs');
+mkdirSync(join(directoryTarget, 'build/Release'), { recursive: true });
+for (const name of ['package.json', 'index.cjs']) copyFileSync(join(directorySource, name), join(directoryTarget, name));
+const directoryAddon = join(directoryTarget, 'build/Release/directory_fs.node');
+copyFileSync(join(directorySource, 'build/Release/directory_fs.node'), directoryAddon);
 const node = join(output, 'runtime/node'); copyFileSync(realpathSync(process.execPath), node); chmodSync(node, 0o755);
 copyFileSync(join(dirname(dirname(realpathSync(process.execPath))), 'LICENSE'), join(output, 'runtime/NODE-LICENSE'));
-for (const binary of [node, addon]) {
+for (const binary of [node, addon, directoryAddon]) {
   const linked = execFileSync('/usr/bin/otool', ['-L', binary], { encoding: 'utf8' });
   if (linked.split('\n').slice(1).some(line => line.trim() && !/^\s*(\/usr\/lib\/|\/System\/Library\/)/.test(line))) throw new Error('The selected Node/addon links non-system libraries. Use a standalone official Node installation.');
 }
 const identity = process.env.APPLE_SIGNING_IDENTITY ?? '-';
+execFileSync('/usr/bin/codesign', ['--force', '--sign', identity, ...(identity === '-' ? [] : ['--options','runtime']), directoryAddon], { stdio: 'inherit' });
 execFileSync('/usr/bin/codesign', ['--force', '--sign', identity, ...(identity === '-' ? [] : ['--options','runtime']), addon], { stdio: 'inherit' });
 execFileSync('/usr/bin/codesign', ['--force', '--sign', identity, '--entitlements', join(root, 'apps/desktop/src-tauri/node.entitlements.plist'), ...(identity === '-' ? [] : ['--options','runtime']), node], { stdio: 'inherit' });
 const inventory = [];
@@ -34,5 +42,5 @@ function walk(path, prefix = '') { for (const entry of readdirSync(path, { withF
 walk(output);
 writeFileSync(join(output, 'manifest.json'), JSON.stringify({ formatVersion: 1, platform: process.platform, arch: process.arch, node: process.versions.node, nodeAbi: process.versions.modules, files: inventory }, null, 2));
 // Prove this runtime can load the bundled native addon without repository dependencies.
-execFileSync(node, ['--input-type=module', '-e', "import Database from 'better-sqlite3';import {z} from 'zod';const d=new Database(':memory:');z.number().parse(d.prepare('SELECT 1 AS n').get().n);d.close();"], { cwd: output, env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME }, stdio: 'inherit' });
+execFileSync(node, ['--input-type=module', '-e', "import directoryFs from '@factory/directory-fs';if(typeof directoryFs.open !== 'function')throw new Error('Missing directory filesystem addon');import Database from 'better-sqlite3';import {z} from 'zod';const d=new Database(':memory:');z.number().parse(d.prepare('SELECT 1 AS n').get().n);d.close();"], { cwd: output, env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME }, stdio: 'inherit' });
 console.log(`Prepared self-contained Node ${process.versions.node} companion (${process.arch}); ${inventory.length} verified resources.`);
