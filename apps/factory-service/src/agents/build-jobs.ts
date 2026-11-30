@@ -76,7 +76,7 @@ export class BuildJobs {
       if (stage === 'implement' && attempts.n >= this.store.applicationSettings().maxImplementationAttempts) fail('POLICY_DENIED', 'The implementation attempt limit for this plan is exhausted. Preserve the worktree and revise the request or raise the application limit in Settings before retrying.');
       const id = randomUUID(), plan = this.store.plan(task.approved_plan_revision_id!)!;
       this.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,owner_id,owner_pid,heartbeat_at,recovery_stage,approved_plan_id,approved_plan_digest) VALUES (?,?,?,'codex','queued',?,?,?,?,?,?,?,?)").run(id, task.id, ['review','initialize'].includes(stage) ? 'validate' : stage, attempts.n + 1, new Date().toISOString(), this.pool.ownerId, process.pid, new Date().toISOString(), stage, plan.id, plan.sha256_digest);
-      if (stage === 'implement') this.store.db.prepare('UPDATE agent_runs SET implementation_started=0 WHERE id=?').run(id);
+      if (stage === 'implement' || stage === 'repair') this.store.db.prepare('UPDATE agent_runs SET implementation_started=0 WHERE id=?').run(id);
       this.store.event('build.queued', task.project_id, task.id, { runId: id, stage, approvedPlanId: plan.id });
       let finish!: () => void;
       const done = new Promise<void>(resolve => { finish = resolve; });
@@ -249,6 +249,7 @@ export class BuildJobs {
     const count = this.store.db.prepare('SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage=? AND approved_plan_id=?').get(task.id, stage, plan.id) as { n: number };
     job.id = randomUUID();
     this.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,owner_id,owner_pid,heartbeat_at,recovery_stage,approved_plan_id,approved_plan_digest) VALUES (?,?,?,'codex','running',?,?,?,?,?,?,?,?)").run(job.id, task.id, stage, count.n + 1, new Date().toISOString(), this.pool.ownerId, process.pid, new Date().toISOString(), stage, plan.id, plan.sha256_digest);
+    if (stage === 'repair') this.store.db.prepare('UPDATE agent_runs SET implementation_started=0 WHERE id=?').run(job.id);
     this.store.event('run.started', task.project_id, task.id, { runId: job.id, stage, attempt: count.n + 1 });
   }
   private async implement(job: BuildJob, config: ResolvedExecutionConfig, repair: boolean) {
