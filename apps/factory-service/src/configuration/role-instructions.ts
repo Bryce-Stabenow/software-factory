@@ -73,7 +73,7 @@ export function parseRoleInstructions(bytes: Buffer, role: AgentRole): RoleInstr
     if (text.includes('\0')) throw new Error();
     const document = parseDocument(text, { uniqueKeys: true, strict: true });
     if (document.errors.length || document.warnings.length) throw new Error();
-    visit(document, (_key, node) => { if (isAlias(node) || node && 'tag' in node && node.tag) throw new Error(); });
+    visit(document, (_key, node) => { if (isAlias(node) || node !== null && typeof node === 'object' && 'tag' in node && node.tag) throw new Error(); });
     return roleInstructionDocumentSchema.parse(document.toJS({ maxAliasCount: 0 }));
   } catch { invalid(role, 'Invalid document. Use UTF-8 YAML with only version: 1, general and nonessential strings. Duplicate keys, aliases, tags, NUL bytes and oversized documents are unsupported.'); }
 }
