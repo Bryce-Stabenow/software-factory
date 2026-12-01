@@ -152,7 +152,9 @@ export class WorkspaceManager {
     let diff = '', truncated = false;
     try { diff = git(workspace.path, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', reviewBaseSha, '--']); }
     catch { diff = 'Diff exceeds the capture limit or Git could not render it. Open the worktree to inspect all changes.'; truncated = true; }
-    if (diff.length > 150000) { diff = diff.slice(0, 150000); truncated = true; }
+    // Keep ordinary multi-file changes reviewable without accepting partial evidence.
+    const captureLimit = 512 * 1024;
+    if (diff.length > captureLimit) { diff = diff.slice(0, captureLimit); truncated = true; }
     return { ...workspace, reviewBaseSha, currentHead: this.head(workspace), workspaceDigest: this.fingerprint(workspace), dirty: this.changed(workspace).length > 0, changedFiles: this.changed(workspace, reviewBaseSha), diff: redact(diff), truncated };
   }
 }

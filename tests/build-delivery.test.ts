@@ -89,6 +89,22 @@ test('delivery refuses worktree edits after acceptance', async t => {
   assert.equal(git(h.repo, ['rev-parse', 'HEAD']).trim(), h.mainHead);
 });
 
+test('workspace inspection captures substantial changes completely and flags oversized evidence', async t => {
+  const h = await setup(t); h.approve(await h.makeTask()); await h.service.builds.idle();
+  const task = h.snapshot().tasks[0], workspace = h.snapshot().workspaces[0];
+  writeFileSync(join(workspace.path, 'evidence.txt'), 'Reviewable source line\n'.repeat(9000) + 'END OF COMPLETE EVIDENCE\n');
+  git(workspace.path, ['add', 'evidence.txt']);
+  git(workspace.path, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-m', 'Substantial review evidence']);
+  const complete = h.service.builds.workspaces.inspect(task);
+  assert.ok(complete.diff.length > 150000);
+  assert.equal(complete.truncated, false);
+  assert.match(complete.diff, /END OF COMPLETE EVIDENCE/);
+  writeFileSync(join(workspace.path, 'evidence.txt'), 'Oversized source line\n'.repeat(30000) + 'END OF OVERSIZED EVIDENCE\n');
+  const oversized = h.service.builds.workspaces.inspect(task);
+  assert.equal(oversized.truncated, true);
+  assert.doesNotMatch(oversized.diff, /END OF OVERSIZED EVIDENCE/);
+});
+
 test('review excludes inherited default-branch changes after integrating main into a task', async t => {
   const prompts: string[] = [];
   const h = await setup(t, { reviewer: { async review(input) { prompts.push(input.prompt); return { commitSha: input.commitSha, verdict: 'pass', summary: 'Task contribution reviewed.', findings: [] }; } } });
