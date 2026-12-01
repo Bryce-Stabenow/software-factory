@@ -11,3 +11,4 @@ apps/desktop/src-tauri/resources/
 release/
 apps/desktop/src/components.d.ts
 .nuxt-ui/
+packages/directory-fs/build/

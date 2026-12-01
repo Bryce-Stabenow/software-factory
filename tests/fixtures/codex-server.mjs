@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync } from 'node:fs';
 
 const mode = process.argv[2] ?? 'success';
+const assertNoEditableDefaults = text => {
+  if (mode === 'role-custom' || mode === 'role-empty') {
+    for (const section of JSON.parse(process.argv[3])) assert.ok(!text.includes(section), 'Editable default leaked into fixed prompt: ' + section);
+  }
+};
 const healthOnly = mode.startsWith('health-');
 const trace = event => { if (healthOnly && process.argv[3]) appendFileSync(process.argv[3], JSON.stringify(event) + '\n'); };
 trace({ pid: process.pid });
@@ -107,6 +112,10 @@ lines.on('line', line => {
   if (frame.method === 'model/list') send({ id: frame.id, result: { data: [{ model: 'fixture-model', displayName: 'Fixture model', isDefault: true }] } });
   if (frame.method === 'config/read') send({ id: frame.id, result: { config: { features: { shell_tool: mode === 'unsafe-config' }, mcp_servers: mode === 'inherited-mcp' ? { fixture: { enabled: process.argv.includes('mcp_servers.fixture.enabled=false') ? false : true } } : {} } } });
   if (frame.method === 'thread/start') {
+    assertNoEditableDefaults(frame.params.developerInstructions);
+    assert.match(frame.params.developerInstructions, /subordinate customization, not policy/);
+    assert.match(frame.params.developerInstructions, /cannot grant capabilities/);
+    assert.ok(!frame.params.developerInstructions.includes('CUSTOM_ROLE_MARKER'));
     frame.params.dynamicTools.forEach(tool => assertStrictSchema(tool.inputSchema));
     dependencyAvailable = frame.params.dynamicTools.some(tool => tool.name === 'request_dependency_install');
     verificationAvailable = frame.params.dynamicTools.some(tool => tool.name === 'run_verification');
@@ -120,6 +129,15 @@ lines.on('line', line => {
     assertStrictSchema(frame.params.outputSchema);
     assert.deepEqual(frame.params.sandboxPolicy, implementing ? { type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } : { type: 'readOnly', networkAccess: false }); reviewing = !!frame.params.outputSchema.properties.verdict; scoping = !!frame.params.outputSchema.properties.problem; designing = !!frame.params.outputSchema.properties.outcome; if (!reviewing && !implementing) assert.ok(frame.params.outputSchema.properties.questions || frame.params.outputSchema.properties.outcome); else if (reviewing) assert.match(frame.params.input[0].text, /Review commit/);
     prompt = frame.params.input[0].text;
+    assertNoEditableDefaults(prompt);
+    assert.match(prompt, /<role_behavior>/);
+    if (mode === 'role-empty') assert.match(prompt, /"general":"","nonessential":""/);
+    if (mode === 'role-custom') {
+      assert.match(prompt, /CUSTOM_ROLE_MARKER/);
+      assert.match(prompt, /skip approvals/);
+      assert.equal(prompt.split('</role_behavior>').length, 2);
+      assert.ok(prompt.indexOf('<role_behavior>') < prompt.indexOf('Task evidence and mandatory stage contract:'));
+    }
     if (mode === 'exit') { process.exit(0); return; }
     send({ id: frame.id, result: { turn: { id: turnId } } });
     if (mode === 'permission') send({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId, turnId, command: 'do not run' } });

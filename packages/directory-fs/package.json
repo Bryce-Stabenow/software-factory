@@ -1,0 +1,14 @@
+{
+  "name": "@factory/directory-fs",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "gypfile": false,
+  "scripts": {
+    "install": "node build.cjs"
+  },
+  "dependencies": {
+    "node-gyp": "^11.0.0"
+  }
+}

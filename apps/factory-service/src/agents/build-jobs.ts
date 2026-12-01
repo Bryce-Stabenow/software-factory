@@ -1,3 +1,5 @@
+import { resolveRoleInstructions } from '../configuration/role-instructions.js';
+import { instructionProvenance } from './role-instructions.js';
 import { resolveExecutionConfiguration, verificationDigest, type ResolvedExecutionConfig } from '../configuration/repository.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -74,7 +76,7 @@ export class BuildJobs {
       if (stage === 'implement' && attempts.n >= this.store.applicationSettings().maxImplementationAttempts) fail('POLICY_DENIED', 'The implementation attempt limit for this plan is exhausted. Preserve the worktree and revise the request or raise the application limit in Settings before retrying.');
       const id = randomUUID(), plan = this.store.plan(task.approved_plan_revision_id!)!;
       this.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,owner_id,owner_pid,heartbeat_at,recovery_stage,approved_plan_id,approved_plan_digest) VALUES (?,?,?,'codex','queued',?,?,?,?,?,?,?,?)").run(id, task.id, ['review','initialize'].includes(stage) ? 'validate' : stage, attempts.n + 1, new Date().toISOString(), this.pool.ownerId, process.pid, new Date().toISOString(), stage, plan.id, plan.sha256_digest);
-      if (stage === 'implement') this.store.db.prepare('UPDATE agent_runs SET implementation_started=0 WHERE id=?').run(id);
+      if (stage === 'implement' || stage === 'repair') this.store.db.prepare('UPDATE agent_runs SET implementation_started=0 WHERE id=?').run(id);
       this.store.event('build.queued', task.project_id, task.id, { runId: id, stage, approvedPlanId: plan.id });
       let finish!: () => void;
       const done = new Promise<void>(resolve => { finish = resolve; });
@@ -234,7 +236,7 @@ export class BuildJobs {
     this.store.event('initialization.completed', task.project_id, task.id, { initializationId: id, status: 'succeeded' });
   }
   private assertRepairBudget(task: Task) {
-    const count = this.store.db.prepare("SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage='repair' AND approved_plan_id=? AND (error_code IS NULL OR error_code!='INVALID_IMPLEMENTATION')").get(task.id, task.approved_plan_revision_id) as { n: number };
+    const count = this.store.db.prepare("SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage='repair' AND approved_plan_id=? AND implementation_started=1 AND (error_code IS NULL OR error_code!='INVALID_IMPLEMENTATION')").get(task.id, task.approved_plan_revision_id) as { n: number };
     if (count.n >= 3) fail('REPAIR_LIMIT', 'The three-repair limit for this approved plan is exhausted. Inspect findings and logs; accept with an override or revise the request in a new task if more work is needed.');
   }
   private finishRun(job: BuildJob, status = 'succeeded', message?: string, code?: string) {
@@ -247,6 +249,7 @@ export class BuildJobs {
     const count = this.store.db.prepare('SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage=? AND approved_plan_id=?').get(task.id, stage, plan.id) as { n: number };
     job.id = randomUUID();
     this.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,owner_id,owner_pid,heartbeat_at,recovery_stage,approved_plan_id,approved_plan_digest) VALUES (?,?,?,'codex','running',?,?,?,?,?,?,?,?)").run(job.id, task.id, stage, count.n + 1, new Date().toISOString(), this.pool.ownerId, process.pid, new Date().toISOString(), stage, plan.id, plan.sha256_digest);
+    if (stage === 'repair') this.store.db.prepare('UPDATE agent_runs SET implementation_started=0 WHERE id=?').run(job.id);
     this.store.event('run.started', task.project_id, task.id, { runId: job.id, stage, attempt: count.n + 1 });
   }
   private async implement(job: BuildJob, config: ResolvedExecutionConfig, repair: boolean) {
@@ -256,7 +259,6 @@ export class BuildJobs {
       const used = this.store.db.prepare("SELECT COUNT(*) AS n FROM agent_runs WHERE task_id=? AND stage='implement' AND approved_plan_id=? AND implementation_started=1 AND id<>?").get(task.id, plan.id, job.id) as { n: number };
       if (used.n >= this.store.applicationSettings().maxImplementationAttempts) fail('POLICY_DENIED', 'The application implementation attempt limit is exhausted. Raise it in Settings before explicitly retrying.');
     }
-    this.store.db.prepare('UPDATE agent_runs SET implementation_started=1 WHERE id=?').run(job.id);
     const startingTree = git(workspace.path, ['rev-parse', 'HEAD^{tree}']).trim();
     const request = this.store.requestForTask(task);
     const failures = {
@@ -267,6 +269,9 @@ export class BuildJobs {
       review: this.store.db.prepare('SELECT * FROM reviews WHERE task_id=? ORDER BY rowid DESC LIMIT 1').get(task.id),
       feedback: this.store.db.prepare("SELECT feedback,commit_sha FROM approvals WHERE task_id=? AND gate='final' AND action='request_changes' ORDER BY rowid DESC LIMIT 1").get(task.id),
     };
+    const roleInstructions = resolveRoleInstructions(this.project(task).repo_path, 'implementation');
+    this.store.event('run.instructions_captured', task.project_id, task.id, { runId: job.id, ...instructionProvenance(roleInstructions) });
+    this.store.db.prepare('UPDATE agent_runs SET implementation_started=1 WHERE id=?').run(job.id);
     this.store.db.prepare("UPDATE reviews SET status='stale' WHERE task_id=? AND status='current'").run(task.id);
     this.store.db.prepare("UPDATE validation_runs SET status='stale',reason='Implementation or repair started; fresh validation is required.' WHERE task_id=? AND status='passed'").run(task.id);
     const deadline = new ActiveDeadline(config.implementationTimeoutMs);
@@ -297,7 +302,7 @@ export class BuildJobs {
       const checks = this.store.db.prepare('SELECT name,status,exit_code AS exitCode,log_text AS log,reason FROM validation_runs WHERE task_id=? AND rowid>? ORDER BY rowid').all(task.id, since) as VerificationResult['checks'];
       return { passed: job.verifiedHead === head, checks, message };
     };
-    const output = await this.implementer.implement({ timeoutManaged: true, cwd: workspace.path, model: JSON.parse(task.provider_policy_json).implementationModel ?? undefined, signal: stageSignal, timeoutMs: config.implementationTimeoutMs, runVerification,
+    const output = await this.implementer.implement({ roleInstructions, timeoutManaged: true, cwd: workspace.path, model: JSON.parse(task.provider_policy_json).implementationModel ?? undefined, signal: stageSignal, timeoutMs: config.implementationTimeoutMs, runVerification,
       requestDependencies: async (input, signal) => {
         job.verifiedHead = undefined;
         return this.dependencies.request({ task, workspace, runId: job.id, signal: signal ? AbortSignal.any([stageSignal, signal]) : stageSignal,
@@ -313,7 +318,7 @@ export class BuildJobs {
           } }, input);
       },
       guard: () => { stageSignal.throwIfAborted(); this.guard(job, status); }, onEvent: event => this.event(job, event),
-      prompt: redact(`${repair ? 'Repair only defects in' : 'Implement'} this human-approved plan in this isolated Git worktree. Preserve existing edits. Build on the current worktree and address the supplied prior failures and reviewer findings. Do not reset, merge, push, deploy, run arbitrary commands, edit Git metadata, or weaken tests to hide defects. Use request_dependency_install to ask the user to approve package-manager resolution or installation after editing manifests, or operation verify for clean locked npm ci and locked offline Cargo checks. These verification operations are available even when absent from configured checks. Interactive packaged macOS exercises require a human; identify the exact manual steps still needed, and do not recommend repeating unchanged implementation to satisfy them. Wait for its decision and inspect returned output; denial never authorizes installation. If you cannot proceed, return blocked: true with the reason and limitations to stop for human recovery. Use run_verification to execute the configured build and checks, inspect their logs, fix failures, and rerun in this same session before finishing. The service commits each checked version; independent code review is a separate later stage. Human feedback may clarify defects within approved scope; report limitations for new scope requiring a new plan.
+      prompt: redact(`${repair ? 'Repair only defects in' : 'Implement'} this human-approved plan in this isolated Git worktree. Preserve existing edits. Do not reset, merge, push, deploy, run arbitrary commands, edit Git metadata, or weaken tests to hide defects. Use request_dependency_install to ask the user to approve package-manager resolution or installation after editing manifests, or operation verify for clean locked npm ci and locked offline Cargo checks. These verification operations are available even when absent from configured checks. Interactive packaged macOS exercises require a human; identify the exact manual steps still needed, and do not recommend repeating unchanged implementation to satisfy them. Wait for its decision and inspect returned output; denial never authorizes installation. If you cannot proceed, return blocked: true with the reason and limitations to stop for human recovery. Use run_verification to execute the configured build and checks, inspect their logs, fix failures, and rerun in this same session before finishing. The service commits each checked version; independent code review is a separate later stage. Human feedback may clarify defects within approved scope; report limitations for new scope requiring a new plan.
 Task: ${task.id}
 Base: ${workspace.base_sha}
 Approved revision: ${plan.id}
@@ -350,7 +355,9 @@ Defects and human feedback: ${JSON.stringify(failures)}`),
     const previousFindings = this.store.db.prepare('SELECT commit_sha,verdict,findings_json,summary FROM reviews WHERE task_id=? ORDER BY rowid DESC LIMIT 5').all(task.id);
     const summaries = this.store.db.prepare("SELECT stage,summary FROM agent_runs WHERE task_id=? AND stage IN ('implement','repair') ORDER BY rowid DESC LIMIT 4").all(task.id);
     const checks = this.store.db.prepare('SELECT name,commit_sha,status,exit_code,log_text FROM validation_runs WHERE task_id=? AND commit_sha=? ORDER BY rowid').all(task.id, details.currentHead);
-    const result = reviewSchema.parse(await this.reviewer.review({ cwd: snapshot.path, files: snapshot.files, commitSha: details.currentHead, signal: job.controller.signal, model: JSON.parse(task.provider_policy_json).reviewModel ?? undefined, onEvent: event => this.event(job, event),
+    const roleInstructions = resolveRoleInstructions(this.project(task).repo_path, 'review');
+    this.store.event('run.instructions_captured', task.project_id, task.id, { runId: job.id, ...instructionProvenance(roleInstructions) });
+    const result = reviewSchema.parse(await this.reviewer.review({ roleInstructions, cwd: snapshot.path, files: snapshot.files, commitSha: details.currentHead, signal: job.controller.signal, model: JSON.parse(task.provider_policy_json).reviewModel ?? undefined, onEvent: event => this.event(job, event),
       prompt: redact(`Independently review this exact committed change. Read relevant source and tests. Echo commitSha exactly. Block on insufficient evidence; request changes for actionable defects.
 Classify every finding with category (code_defect, environment, evidence, scope, other) and origin (introduced, pre_existing, unknown). Severity describes impact, not cause. Explain concrete evidence for the category and origin in the rationale. Request changes only for actionable code defects introduced by this change. Report existing defects, unavailable dependencies, missing evidence, and new scope accurately; do not send them into automatic code repair. Use blocked when these prevent establishing correctness.
 Task: ${task.id}
