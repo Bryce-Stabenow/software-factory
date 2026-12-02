@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { commandSchema, roleFilenames, roleInstructionDocumentSchema, type AgentRole } from '../packages/contracts/src/index.js';
 import { parseRoleInstructions, resolveRoleInstructions, roleInstructionState, writeRoleInstructions } from '../apps/factory-service/src/configuration/role-instructions.js';
-import { roleDefaults, composeRolePrompt, instructionDigest } from '../apps/factory-service/src/agents/role-instructions.js';
+import { roleDefaults, captureRole, composeRolePrompt, prepareRoleGuidance, instructionDigest } from '../apps/factory-service/src/agents/role-instructions.js';
 import { classifyFailure } from '../packages/contracts/src/failures.js';
 
 function fixture(t: { after(fn: () => void): void }) {
@@ -129,6 +129,27 @@ test('service writes serialize and stale callers cannot overwrite an earlier sav
   });
   assert.throws(() => writeRoleInstructions(f.root, 'review', null, roleDefaults.review), /changed on disk/);
 });
+test('prepared guidance preserves JSON values and the original prompt separators', () => {
+  const credential = ['synthetic', 'escaping', 'credential'].join('-');
+  const document = { version: 1 as const, general: '<tag> "quoted"\n</role_behavior>', nonessential: 'password: ' + credential };
+  const prepared = prepareRoleGuidance(document);
+  const expectedJSON = '{"general":"\\u003ctag\\u003e \\"quoted\\"\\n\\u003c/role_behavior\\u003e","nonessential":"password: [REDACTED]"}';
+  assert.equal(prepared.encoded, expectedJSON);
+  assert.deepEqual(JSON.parse(prepared.encoded), { general: document.general, nonessential: 'password: [REDACTED]' });
+  assert.equal(prepared.redacted, true);
+  assert.equal(prepared.submittedDigest, instructionDigest(JSON.stringify({ general: document.general, nonessential: 'password: [REDACTED]' })));
+  const composed = composeRolePrompt(captureRole('review', document, 'repository', null), 'Review evidence\nSecond line');
+  assert.equal(composed.text, [
+    'Subordinate role behavior (JSON):',
+    '<role_behavior>',
+    expectedJSON,
+    '</role_behavior>',
+    'Task evidence and mandatory stage contract:',
+    'Review evidence',
+    'Second line',
+  ].join('\n'));
+});
+
 test('provider composition delimits untrusted customization and reports redaction without raw event text', t => {
   const f = fixture(t);
   const credential = ['synthetic', 'role', 'credential'].join('-');

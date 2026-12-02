@@ -25,11 +25,11 @@ export function prepareRoleGuidance(document: Pick<RoleInstructionDocument, 'gen
   const effectiveText = JSON.stringify({ general: document.general, nonessential: document.nonessential });
   const safe = redact(effectiveText);
   // Preserve runtime JSON/delimiter escaping exactly.
-  const encoded = safe.replace(/</g, '\\\\u003c').replace(/>/g, '\\\\u003e');
+  const encoded = safe.replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   return { encoded, submittedDigest: instructionDigest(safe), redacted: safe !== effectiveText };
 }
 export function composeRolePrompt(value: ResolvedRoleInstructions, evidence: string) {
   const prepared = prepareRoleGuidance(value.document);
-  return { text: 'Subordinate role behavior (JSON):\\n<role_behavior>\\n' + prepared.encoded + '\\n</role_behavior>\\nTask evidence and mandatory stage contract:\\n' + evidence,
+  return { text: 'Subordinate role behavior (JSON):\n<role_behavior>\n' + prepared.encoded + '\n</role_behavior>\nTask evidence and mandatory stage contract:\n' + evidence,
     provenance: { ...instructionProvenance(value), submittedDigest: prepared.submittedDigest, redacted: prepared.redacted } };
 }
