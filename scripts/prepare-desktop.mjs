@@ -31,7 +31,8 @@ const node = join(output, 'runtime/node'); copyFileSync(realpathSync(process.exe
 copyFileSync(join(dirname(dirname(realpathSync(process.execPath))), 'LICENSE'), join(output, 'runtime/NODE-LICENSE'));
 for (const binary of [node, addon, directoryAddon]) {
   const linked = execFileSync('/usr/bin/otool', ['-L', binary], { encoding: 'utf8' });
-  if (linked.split('\n').slice(1).some(line => line.trim() && !/^\s*(\/usr\/lib\/|\/System\/Library\/)/.test(line))) throw new Error('The selected Node/addon links non-system libraries. Use a standalone official Node installation.');
+  const external = linked.split('\n').slice(1).filter(line => line.trim() && !/^\s*(\/usr\/lib\/|\/System\/Library\/)/.test(line));
+  if (external.length) throw new Error(`Non-system library references in ${binary}:\n${external.map(line => line.trim()).join('\n')}\nUse a standalone official Node runtime and rebuild native addons with system libraries.`);
 }
 const identity = process.env.APPLE_SIGNING_IDENTITY ?? '-';
 execFileSync('/usr/bin/codesign', ['--force', '--sign', identity, ...(identity === '-' ? [] : ['--options','runtime']), directoryAddon], { stdio: 'inherit' });
