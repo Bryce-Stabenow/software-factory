@@ -181,7 +181,7 @@ test('v10 migration preserves legacy artifacts, approvals and captured workflow 
   const legacy = new Database(file); legacy.pragma('foreign_keys=OFF');
   for (const field of ['scope_revision_id']) legacy.exec(`ALTER TABLE questions DROP COLUMN ${field}`);
   for (const field of ['workflow_version', 'current_scope_revision_id', 'current_design_revision_id', 'design_return_count', 'selected_option_id']) legacy.exec(`ALTER TABLE tasks DROP COLUMN ${field}`);
-  legacy.exec('DROP TABLE design_revisions; DROP TABLE scope_revisions; DELETE FROM schema_migrations WHERE version=11');
+  legacy.exec('DROP TABLE design_revisions; DROP TABLE scope_revisions; ALTER TABLE agent_runs DROP COLUMN token_usage_json; DELETE FROM schema_migrations WHERE version>=11');
   const settings = JSON.parse((legacy.prepare('SELECT config_json FROM projects').get() as { config_json: string }).config_json); delete settings.designModel; settings.planningModel = 'legacy-planner';
   legacy.prepare('UPDATE projects SET config_json=?').run(JSON.stringify(settings)); legacy.close();
   store = new Store(file); service = new FactoryService(store, { dataDir: dir }); service.recover();

@@ -10,6 +10,7 @@ import { Store } from '../apps/factory-service/src/persistence/store.js';
 import { FactoryService } from '../apps/factory-service/src/service.js';
 import { ActiveDeadline } from '../apps/factory-service/src/agents/active-deadline.js';
 import type { Command, Snapshot, Task } from '../packages/contracts/src/index.js';
+import { normalizeTokenUsage } from '../packages/contracts/src/token-usage.js';
 
 const fixture = resolve('tests/fixtures/codex-server.mjs');
 for (const cancel of [false, true]) test(`overlapping tools wait behind a dependency approval without aborting: cancellation ${cancel}`, async t => {
@@ -132,6 +133,37 @@ function setup(t: { after: (fn: () => unknown) => void }, mode = 'success', time
   const snapshot = () => call<Snapshot>({ type: 'snapshot' });
   return { directory, repo, store, planner, service, task, call, snapshot, assign: () => call<Task>({ type: 'task.assign', taskId: task.id, expectedVersion: task.version, provider: 'codex' }) };
 }
+
+for (const mode of ['token-usage', 'failed']) test(`provider cumulative usage persists even when a turn fails: ${mode}`, async t => {
+  const h = setup(t, mode); h.assign(); await h.service.planning.idle();
+  const run = h.snapshot().runs[0];
+  const usage = normalizeTokenUsage(JSON.parse(run.token_usage_json!));
+  assert.equal(usage?.totalTokens, 2000); assert.equal(usage?.inputTokens, 1500); assert.equal(usage?.cachedInputTokens, 1000);
+  assert.equal(usage?.outputTokens, 500); assert.equal(usage?.reasoningOutputTokens, 300);
+  assert.equal(h.snapshot().events.filter(event => event.type === 'run.token_usage').length, 1);
+  const reopened = new Store(join(h.directory, 'factory.db'));
+  try { assert.equal(reopened.snapshot().runs[0].token_usage_json, run.token_usage_json); } finally { reopened.close(); }
+});
+
+test('split scope and design sessions each retain their own usage', async t => {
+  const h = setup(t);
+  h.store.db.prepare('UPDATE tasks SET workflow_version=2 WHERE id=?').run(h.task.id);
+  h.assign(); await h.service.planning.idle();
+  assert.equal(h.snapshot().tasks[0].status, 'PLAN_REVIEW');
+  assert.deepEqual(h.snapshot().runs.map(run => [run.stage, JSON.parse(run.token_usage_json!).totalTokens]), [['plan', 2000], ['design', 2000]]);
+});
+
+test('provider tools support search, bounded reads and patches with strict schemas', async t => {
+  const h = setup(t, 'efficient-tools'); h.assign(); await h.service.planning.idle();
+  assert.equal(h.snapshot().tasks[0].status, 'PLAN_REVIEW', h.snapshot().tasks[0].reason ?? '');
+  const implementer = new CodexImplementer(process.execPath, [fixture, 'efficient-tools'], 3000);
+  const result = await implementer.implement({ cwd: h.repo, guard() {}, prompt: 'Implement greeting', signal: new AbortController().signal, onEvent() {},
+    async runVerification() { return { passed: true, checks: [{ name: 'Tests', status: 'passed', exitCode: 0, log: 'must not send passing output', reason: null }] }; },
+  });
+  assert.deepEqual(result.touchedPaths, ['greeting.ts']); assert.match(readFileSync(join(h.repo, 'greeting.ts'), 'utf8'), /Hello/);
+  const snapshot = createPlanningSnapshot(h.repo, join(h.directory, 'efficient-review'));
+  assert.equal((await new CodexReviewer(process.execPath, [fixture, 'efficient-tools'], 3000).review({ cwd: snapshot.path, files: snapshot.files, commitSha: 'a'.repeat(40), prompt: 'Review commit', signal: new AbortController().signal, onEvent() {} })).verdict, 'pass');
+});
 
 test('real-adapter protocol normalizes final items, persists sessions, and keeps approval gate', async t => {
   const h = setup(t); const queued = h.assign();

@@ -74,7 +74,7 @@ try {
   assert.deepEqual(executionPlan.scope.acceptanceCriteria, ['Original scope preserved']);
   assert.deepEqual(executionPlan.provenance, { scopeRevisionId: scope.id, scopeDigest: scope.sha256_digest, designRevisionId: design.id, designDigest: design.sha256_digest, optionId: proposal.options[0].id });
   assert.equal(snapshot.approvals[0].artifact_id, plan.id); assert.equal(snapshot.approvals[0].artifact_digest, plan.sha256_digest);
-  const diagnostics = await current.call({ type: 'diagnostics.get' }); assert.equal(diagnostics.application.packaged,true); assert.equal(diagnostics.storage.integrity,'ok'); assert.equal(diagnostics.storage.schemaVersion,11);
+  const diagnostics = await current.call({ type: 'diagnostics.get' }); assert.equal(diagnostics.application.packaged,true); assert.equal(diagnostics.storage.integrity,'ok'); assert.equal(diagnostics.storage.schemaVersion,12);
   assert.deepEqual(snapshot.dependencyRequests, []);
   assert.deepEqual(snapshot.manualVerifications, []);
   const report = await current.call({ type: 'diagnostics.export' }); assert.doesNotMatch(readFileSync(report.path,'utf8'), /Original scope|Updated scope|repository|empty-home/);

@@ -45,8 +45,9 @@ export class PlanningJobs {
     }
   }
   private event(job: Job, event: PlannerEvent) {
-    if (job.controller.signal.aborted) return;
+    if (job.controller.signal.aborted && event.type !== 'token_usage') return;
     this.store.transaction(() => {
+      if (event.type === 'token_usage' && !this.store.recordTokenUsage(job.id, event.usage)) return;
       if (event.type === 'session') this.store.db.prepare('UPDATE agent_runs SET provider_session_ref=?,process_pid=? WHERE id=?').run(event.sessionId, event.pid ?? null, job.id);
       if (event.type === 'process') this.store.db.prepare('UPDATE agent_runs SET process_pid=? WHERE id=?').run(event.pid, job.id);
       if (event.type === 'model') this.store.db.prepare('UPDATE agent_runs SET model=? WHERE id=?').run(event.model, job.id);

@@ -161,6 +161,12 @@ Review and final evidence compare the task commit with its shared history on the
 
 The implementer uses bounded list/read/write/delete tools confined to the task worktree. Shell, Git, network, plugins, and subagents are unavailable to the model. File edits require the digest from the latest read, and the service checks approval, task status, and run ownership before each operation. The service verifies and commits actual Git changes with hooks/signing disabled. Repositories with executable Git filters are currently blocked. Binary, symlink, protected metadata, and oversized file edits are unsupported.
 
+All model stages can use literal repository search and bounded line reads. Search returns redacted snippets with file names and line numbers, capped at 100 matches and an 8 MiB scan budget. Builders can apply small exact-text patches against the latest read digest; each replacement must match once, and an invalid edit rejects the entire patch. Patches preserve unchanged source, including content hidden by redaction. Whole-file tools remain available for new files and larger changes.
+
+Model prompts include only the newest relevant failed checks for the current commit, approved plan, arguments, and verification configuration. Stale results and passing logs are omitted; a successful suite is represented by `All checks passed: Tests, Typecheck, Build` (using the configured check names). Full logs remain in Changes & checks and final evidence. Long failure logs are excerpted in prompts.
+
+The issue's **Activity → Token usage by stage** shows provider-reported input, cached input, output, reasoning, and total tokens, with per-attempt details. Failed and blocked model attempts retain their reported usage. Counts persist across restarts; repeated cumulative notifications are not added twice. Older runs and providers without telemetry show unavailable usage, and incomplete stage totals are marked partial. These token counts are separate from the shared subscription allowance. Initialization and validation run commands without model inference. No model calls are needed to collect or view usage.
+
 Project code is sent to OpenAI through the signed-in Codex account. Snapshot/path exclusions and recognized credential redaction reduce exposure but do not guarantee arbitrary source is secret-free. Only use repositories suitable for that provider. Validation executes trusted project code under a no-network workspace sandbox and a restricted environment; worktrees are not disposable VMs.
 
 ## Cancellation and recovery

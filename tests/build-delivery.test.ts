@@ -193,7 +193,7 @@ test('implementation verifies, fixes failures and reruns in one session before i
       return { summary: 'Implemented and verified in one session', limitations: [], touchedPaths: files.touched() };
     } },
     reviewer: { async review(input) {
-      reviews++; assert.equal(checks, 2); assert.match(input.prompt, /greeting tests passed/);
+      reviews++; assert.equal(checks, 2); assert.match(input.prompt, /All checks passed: Tests/); assert.doesNotMatch(input.prompt, /greeting tests passed/);
       return { commitSha: input.commitSha, verdict: 'pass', summary: 'Independent review passed', findings: [] };
     } },
   });
@@ -215,7 +215,8 @@ test('resumed implementation receives prior findings, checks and summaries and c
       if (sessions === 3) {
         assert.match(input.prompt, /Previously missed formal branch/);
         assert.match(input.prompt, /Original scoped implementation/);
-        assert.match(input.prompt, /greeting tests passed/);
+        const context = JSON.parse(input.prompt.split('Defects and human feedback: ')[1]);
+        assert.match(context.checks, /No current failing check evidence/); assert.doesNotMatch(context.checks, /greeting tests passed|All checks passed/);
         assert.match(input.prompt, /"workspace":/);
         assert.equal((await input.runVerification!()).passed, true);
         return { summary: 'Resumed and verified preserved implementation', limitations: [], touchedPaths: [] };

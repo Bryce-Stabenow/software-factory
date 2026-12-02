@@ -3,6 +3,7 @@ import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { CodexError } from './rpc.js';
+import { linesSchema, readLines, searchSchema, searchText } from '../git/text-tools.js';
 
 const denied = /(^|\/)(\.git|\.factory|node_modules|target|dist|\.ssh|\.aws|\.codex|\.agents|\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|credentials(?:\..*)?|secrets?(?:\..*)?)(\/|$)|\.(pem|key|p12|pfx|db|sqlite|sqlite3)$/i;
 export const redact = (text: string) => text.replace(/\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[a-zA-Z0-9_]{15,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)\b/g, '[REDACTED]').replace(/(\b(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1[REDACTED]');
@@ -60,14 +61,27 @@ export function createPlanningSnapshot(repo: string, path: string) {
 export class SnapshotReader {
   private calls = 0;
   constructor(readonly path: string, readonly files: string[]) {}
+  private read(file: string) {
+    if (!allowedPath(file) || !this.files.includes(file)) throw new CodexError('POLICY_DENIED', 'Path is outside the planning snapshot or excluded.');
+    const path = join(this.path, file);
+    if (lstatSync(path).isSymbolicLink() || realpathSync(path) !== path || !realpathSync(path).startsWith(this.path + sep)) throw new CodexError('POLICY_DENIED', 'Snapshot path changed.');
+    return redact(readFileSync(path, 'utf8'));
+  }
   call(tool: string, args: unknown): string {
     if (++this.calls > 150) throw new CodexError('TOOL_LIMIT', 'Planning exceeded the repository-read limit.');
     if (tool === 'list_repository_files') return JSON.stringify(this.files);
-    if (tool !== 'read_repository_file' || !args || typeof args !== 'object') throw new CodexError('POLICY_DENIED', 'Only snapshot list/read tools are permitted.');
+    if (tool === 'search_repository') {
+      const value = searchSchema.parse(args);
+      if (value.pathPrefix && (!allowedPath(value.pathPrefix) || value.pathPrefix.includes('\\') || value.pathPrefix.includes('\0'))) throw new CodexError('POLICY_DENIED', 'Search path is outside the planning snapshot.');
+      return JSON.stringify(searchText(value, this.files, file => this.read(file)));
+    }
+    if (tool === 'read_repository_lines') {
+      const value = linesSchema.parse(args), content = this.read(value.path);
+      return JSON.stringify({ path: value.path, digest: createHash('sha256').update(content).digest('hex'), ...readLines(content, value.startLine, value.endLine) });
+    }
+    if (tool !== 'read_repository_file' || !args || typeof args !== 'object') throw new CodexError('POLICY_DENIED', 'Only snapshot search/read tools are permitted.');
     const file = (args as { path?: unknown }).path;
     if (typeof file !== 'string' || !allowedPath(file) || !this.files.includes(file)) throw new CodexError('POLICY_DENIED', 'Path is outside the planning snapshot or excluded.');
-    const path = join(this.path, file);
-    if (lstatSync(path).isSymbolicLink() || realpathSync(path) !== path || !realpathSync(path).startsWith(this.path + sep)) throw new CodexError('POLICY_DENIED', 'Snapshot path changed.');
-    return readFileSync(path, 'utf8');
+    return this.read(file);
   }
 }

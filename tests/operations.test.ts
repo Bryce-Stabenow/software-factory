@@ -67,7 +67,7 @@ test('support diagnostics contain no request content, paths, source, credentials
   const h = setup(t); const request = h.create(), task = h.call<Task>({ type: 'task.createFromRequest', requestId: request.id });
   h.store.db.prepare("INSERT INTO agent_runs(id,task_id,stage,provider,status,attempt,started_at,error_code,summary) VALUES (?,?,'plan','codex','failed',1,?,'PROVIDER_ERROR',?)").run(randomUUID(), task.id, new Date().toISOString(), 'password=[REDACTED] private transcript');
   const report = h.call<Diagnostics>({ type: 'diagnostics.get' });
-  assert.equal(report.storage.integrity, 'ok'); assert.equal(report.storage.schemaVersion, 11); assert.equal(report.counts.openRequests, 1); assert.equal(report.recentErrors[0].code, 'PROVIDER_ERROR');
+  assert.equal(report.storage.integrity, 'ok'); assert.equal(report.storage.schemaVersion, 12); assert.equal(report.counts.openRequests, 1); assert.equal(report.recentErrors[0].code, 'PROVIDER_ERROR');
   const serialized = JSON.stringify(report); assert.doesNotMatch(serialized, /Private|private-repo|DB_PASSWORD|do-not-export|hidden|transcript|\/Users\//);
   const exported = h.call<StoredExport>({ type: 'diagnostics.export' });
   const bytes = readFileSync(exported.path); assert.equal(createHash('sha256').update(bytes).digest('hex'), exported.sha256);

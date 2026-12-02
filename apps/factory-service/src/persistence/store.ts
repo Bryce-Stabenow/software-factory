@@ -1,5 +1,6 @@
 import { applicationSettingsSchema, applicationSettingsPatchSchema, defaultApplicationSettings, type ApplicationSettings } from '../../../../packages/contracts/src/index.js';
 import Database from 'better-sqlite3';
+import { normalizeTokenUsage } from '../../../../packages/contracts/src/token-usage.js';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Request, RequestRevision, Review, EvidenceBundle, AgentRun, Approval, DomainEvent, PlanRevision, Project, Question, Snapshot, Task, ValidationRun, Workspace } from '../../../../packages/contracts/src/index.js';
@@ -35,7 +36,7 @@ export class Store {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
     const current = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null };
-    if ((current.version ?? 0) > 11) throw new Error('Database schema is newer than this service');
+    if ((current.version ?? 0) > 12) throw new Error('Database schema is newer than this service');
     if (!current.version) this.transaction(() => {
       this.db.exec(migration);
       this.db.prepare('INSERT INTO schema_migrations VALUES (1, ?)').run(new Date().toISOString());
@@ -133,6 +134,22 @@ export class Store {
         if (config.designModel === undefined) this.db.prepare('UPDATE projects SET config_json=? WHERE id=?').run(JSON.stringify({ ...config, designModel: config.planningModel ?? null }), project.id);
       }
     });
+    if ((current.version ?? 0) < 12) this.transaction(() => {
+      this.db.exec("ALTER TABLE agent_runs ADD COLUMN token_usage_json TEXT; INSERT INTO schema_migrations VALUES (12, strftime('%Y-%m-%dT%H:%M:%fZ','now'));");
+    });
+  }
+  recordTokenUsage(runId: string, value: unknown): boolean {
+    const usage = normalizeTokenUsage(value);
+    if (!usage) return false;
+    const row = this.db.prepare('SELECT token_usage_json FROM agent_runs WHERE id=?').get(runId) as { token_usage_json: string | null } | undefined;
+    if (!row) return false;
+    const previous = row.token_usage_json ? normalizeTokenUsage(JSON.parse(row.token_usage_json)) : null;
+    const encoded = JSON.stringify(usage);
+    // Notifications are cumulative snapshots, not deltas. Duplicate or delayed
+    // notifications must not inflate usage or replace a newer total.
+    if (previous && (usage.totalTokens < previous.totalTokens || encoded === row.token_usage_json)) return false;
+    this.db.prepare('UPDATE agent_runs SET token_usage_json=? WHERE id=?').run(encoded, runId);
+    return true;
   }
   applicationSettings(): ApplicationSettings {
     const row = this.db.prepare('SELECT body_json FROM application_settings WHERE id=1').get() as { body_json: string };
@@ -177,7 +194,7 @@ export class Store {
       tasks: this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all() as Task[],
       plans: this.db.prepare('SELECT * FROM plan_revisions ORDER BY revision_number').all() as PlanRevision[],
       approvals: this.db.prepare('SELECT * FROM approvals ORDER BY decided_at').all() as Approval[],
-      runs: this.db.prepare('SELECT id,task_id,stage,provider,model,status,provider_session_ref,turn_ref,attempt,started_at,finished_at,error_code,summary,heartbeat_at,recovery_stage FROM agent_runs ORDER BY started_at').all() as AgentRun[],
+      runs: this.db.prepare('SELECT id,task_id,stage,provider,model,status,provider_session_ref,turn_ref,attempt,started_at,finished_at,error_code,summary,heartbeat_at,recovery_stage,token_usage_json FROM agent_runs ORDER BY started_at').all() as AgentRun[],
       questions: this.db.prepare('SELECT * FROM questions ORDER BY created_at').all() as Question[],
       reviews: this.db.prepare('SELECT * FROM reviews ORDER BY rowid').all() as Review[],
       evidence: this.db.prepare('SELECT * FROM evidence_bundles ORDER BY rowid').all() as EvidenceBundle[],
