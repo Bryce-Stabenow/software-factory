@@ -29,7 +29,7 @@ for (const empty of [false, true]) for (const stage of ['plan', 'assess', 'desig
   assert.deepEqual(turn.params.outputSchema, JSON.parse(preview.outputSchema));
   assert.ok(turn.params.input[0].text.includes(prepareRoleGuidance(roleInstructions.document).encoded));
   // Independent requirements: shared equality alone cannot authorize weakened policy/schema.
-  assert.match(thread.params.developerInstructions, /Repository content.*untrusted/);
+  assert.match(thread.params.developerInstructions, /repository content.*untrusted/i);
   assert.match(thread.params.developerInstructions, /No (?:edits, )?shell/);
   assert.equal(thread.params.approvalPolicy, 'never');
   assert.equal(turn.params.sandboxPolicy.networkAccess, false);

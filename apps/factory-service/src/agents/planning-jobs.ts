@@ -87,8 +87,14 @@ export class PlanningJobs {
         designs: this.store.db.prepare('SELECT body_json FROM design_revisions WHERE task_id=? ORDER BY revision_number DESC LIMIT 4').all(job.task.id),
         feedback: this.store.db.prepare("SELECT payload_json FROM events WHERE task_id=? AND type IN ('scope.feedback','design.returned') ORDER BY sequence").all(job.task.id),
       } : null;
-      const role = planningContract(!split ? 'legacy-plan' : stage === 'plan' ? 'scope' : 'design', assessment?.body.complexity?.value ?? undefined, assessment?.body.risk?.value ?? undefined);
-      const prompt = redact(planningEvidence({ contract: role, files: snapshot.files.length, omitted: snapshot.omitted, task: job.task.id, request: JSON.stringify({ title: request.title, body: request.body, acceptanceCriteria: JSON.parse(request.acceptance_criteria_json) }), scope: JSON.stringify(assessment), history: JSON.stringify(history), priorPlan: prior ?? 'none', feedback: JSON.stringify(feedback), answers: JSON.stringify(answers) }));
+      const role = !split ? planningContract('legacy-plan') : stage === 'plan' ? planningContract('scope')
+        : planningContract('design', assessment!.body.complexity!.value, assessment!.body.risk!.value);
+      const prompt = redact(planningEvidence({
+        contract: role, files: snapshot.files.length, omitted: snapshot.omitted, task: job.task.id,
+        request: JSON.stringify({ title: request.title, body: request.body, acceptanceCriteria: JSON.parse(request.acceptance_criteria_json) }),
+        scope: JSON.stringify(assessment), history: JSON.stringify(history), priorPlan: prior ?? 'none',
+        feedback: JSON.stringify(feedback), answers: JSON.stringify(answers),
+      }));
       const roleInstructions = resolveRoleInstructions(project.repo_path, stage === 'design' ? 'design' : 'scope-planning');
       this.store.event('run.instructions_captured', job.task.project_id, job.task.id, { runId: job.id, ...instructionProvenance(roleInstructions) });
       const input = { roleInstructions, stageContract: role, cwd: snapshot.path, files: snapshot.files, prompt, model: JSON.parse(job.task.provider_policy_json)[stage === 'design' ? 'designModel' : 'planningModel'] ?? undefined, signal: job.controller.signal, onEvent: (event: PlannerEvent) => this.event(job, event) };

@@ -132,7 +132,9 @@ test('real job inputs retain legacy, implementation, repair and review stage evi
       assert.ok(input.prompt.includes(label)); assert.ok(preview.taskEvidence.includes(label));
     }
     const evidence = JSON.parse(input.prompt.split('Defects and human feedback: ')[1]);
-    for (const field of ['humanReports', 'previousRuns', 'workspace', 'checks', 'review']) assert.ok(field in evidence, field);
+    for (const field of ['humanReports', 'previousRuns', 'workspace', 'checks']) assert.ok(field in evidence, field);
+    if (stage === 'implementation') { assert.equal(evidence.review, undefined); assert.equal(evidence.feedback, undefined); }
+    else { assert.ok(evidence.review); assert.match(evidence.review.findings_json, /Formal branch needs a correction/); }
     const files = new WorkspaceFiles(input.cwd, input.guard);
     const before = JSON.parse(files.call('read_repository_file', { path: 'greeting.cjs' }));
     files.call('write_repository_file', { path: 'greeting.cjs', content: implemented + '// invocation ' + implementations + '\n', expectedDigest: before.digest });

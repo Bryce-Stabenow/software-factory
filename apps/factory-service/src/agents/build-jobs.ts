@@ -321,7 +321,12 @@ export class BuildJobs {
           } }, input);
       },
       guard: () => { stageSignal.throwIfAborted(); this.guard(job, status); }, onEvent: event => this.event(job, event),
-      prompt: redact(implementationEvidence({ action: repair ? 'Repair only defects in' : 'Implement', task: task.id, base: workspace.base_sha, revision: plan.id, digest: plan.sha256_digest, plan: plan.body_json, request: JSON.stringify({ title: request.title, body: request.body, acceptanceCriteria: JSON.parse(request.acceptance_criteria_json) }), verification: JSON.stringify(config.validationCommands), failures: JSON.stringify(failures) })),
+      prompt: redact(implementationEvidence({
+        action: repair ? 'Repair only defects in' : 'Implement', task: task.id, base: workspace.base_sha,
+        revision: plan.id, digest: plan.sha256_digest, plan: plan.body_json,
+        request: JSON.stringify({ title: request.title, body: request.body, acceptanceCriteria: JSON.parse(request.acceptance_criteria_json) }),
+        verification: JSON.stringify(config.validationCommands), failures: JSON.stringify(failures),
+      })),
     }).finally(() => deadline.dispose());
     const result = { ...implementationSchema.parse(JSON.parse(redact(JSON.stringify(output)))), touchedPaths: output.touchedPaths };
     this.guard(job, status);
@@ -357,7 +362,13 @@ export class BuildJobs {
     const roleInstructions = resolveRoleInstructions(this.project(task).repo_path, 'review');
     this.store.event('run.instructions_captured', task.project_id, task.id, { runId: job.id, ...instructionProvenance(roleInstructions) });
     const result = reviewSchema.parse(await this.reviewer.review({ roleInstructions, cwd: snapshot.path, files: snapshot.files, commitSha: details.currentHead, signal: job.controller.signal, model: JSON.parse(task.provider_policy_json).reviewModel ?? undefined, onEvent: event => this.event(job, event),
-      prompt: redact(reviewEvidence({ task: task.id, commit: details.currentHead, base: details.reviewBaseSha, plan: plan.body_json, request: request.body, acceptanceCriteria: request.acceptance_criteria_json, changedFiles: JSON.stringify(details.changedFiles), diff: details.diff, checks: checks, humanVerification: JSON.stringify(manualVerificationEvidence(this.store, task, details.currentHead)), earlierFindings: JSON.stringify(previousFindings), limitations: JSON.stringify(summaries), omitted: snapshot.omitted })),
+      prompt: redact(reviewEvidence({
+        task: task.id, commit: details.currentHead, base: details.reviewBaseSha, plan: plan.body_json,
+        request: request.body, acceptanceCriteria: request.acceptance_criteria_json,
+        changedFiles: JSON.stringify(details.changedFiles), diff: details.diff, checks,
+        humanVerification: JSON.stringify(manualVerificationEvidence(this.store, task, details.currentHead)),
+        earlierFindings: JSON.stringify(previousFindings), limitations: JSON.stringify(summaries), omitted: snapshot.omitted,
+      })),
     }));
     this.guard(job, 'CODE_REVIEW');
     const after = this.workspaces.inspect(task);

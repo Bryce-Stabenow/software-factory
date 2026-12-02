@@ -4,7 +4,7 @@ import { captureRole, composeRolePrompt, roleDefaults } from './role-instruction
 import type { ResolvedRoleInstructions } from '../../../../packages/contracts/src/index.js';
 import { z } from 'zod';
 import { normalizeCodexUsage, usageState } from './codex-usage.js';
-import { scopeAssessmentSchema, designResultSchema, type ScopeAssessment, type DesignResult, dependencyRequestSchema, implementationSchema, planSchema, reviewSchema, type DependencyRequestInput, type DependencyResult, type ReviewResult, type ImplementationResult, type Plan, type ProviderHealth } from '../../../../packages/contracts/src/index.js';
+import { scopeAssessmentSchema, designResultSchema, type ScopeAssessment, type DesignResult, implementationSchema, planSchema, reviewSchema, type DependencyRequestInput, type DependencyResult, type ReviewResult, type ImplementationResult, type Plan, type ProviderHealth } from '../../../../packages/contracts/src/index.js';
 import { CodexError, CodexRpc, type RpcMessage } from './rpc.js';
 import { SnapshotReader } from './snapshot.js';
 import { redact } from './snapshot.js';
