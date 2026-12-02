@@ -1,3 +1,4 @@
+import { roleInstructionPreview } from './agents/instruction-preview.js';
 import { roleInstructionState, writeRoleInstructions } from './configuration/role-instructions.js';
 import { roleDefaults } from './agents/role-instructions.js';
 import { TaskCleanup } from './operations/cleanup.js';
@@ -141,6 +142,11 @@ export class FactoryService {
       case 'delivery.merge': return this.delivery.merge(command);
       case 'delivery.push': fail('INVALID_INPUT', 'Pushing requires the asynchronous command handler.');
       case 'workspace.inspect': return this.builds.inspect(command.taskId);
+      case 'project.roles.preview': {
+        const project = this.store.db.prepare('SELECT * FROM projects WHERE id=?').get(command.projectId) as Project | undefined;
+        if (!project) fail('NOT_FOUND', 'Project not found.');
+        return roleInstructionPreview(project, command.role);
+      }
       case 'project.roles.get':
       case 'project.roles.save':
       case 'project.roles.restore': {

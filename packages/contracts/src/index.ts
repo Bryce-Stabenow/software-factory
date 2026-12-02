@@ -99,6 +99,25 @@ export const roleInstructionStateSchema = z.object({
   error: z.string().nullable(), canRestore: z.boolean(),
 }).strict();
 export type RoleInstructionState = z.infer<typeof roleInstructionStateSchema>;
+export const roleInstructionPreviewStageSchema = z.object({
+  stage: z.enum(['scope', 'legacy-plan', 'design', 'implementation', 'repair', 'review']),
+  label: z.string(), developerInstructions: z.string(), stageContract: z.string(),
+  taskEvidence: z.string(), context: z.array(z.object({ label: z.string(), value: z.string() }).strict()),
+  tools: z.array(z.object({ name: z.string(), description: z.string(), availability: z.string(), definition: z.string() }).strict()),
+  outputSchema: z.string(),
+}).strict();
+export const roleInstructionPreviewSchema = z.object({
+  projectId: z.string().uuid(), repositoryName: z.string(), repositoryPath: z.string(), role: roleSchema,
+  relativePath: z.string(), catalogVersion: z.number().int(), observedAt: z.string().datetime(),
+  source: z.enum(['defaults', 'repository', 'unavailable']), digest: roleDigest.nullable(),
+  guidance: z.discriminatedUnion('status', [
+    z.object({ status: z.literal('available'), submittedJSON: z.string(), submittedDigest: roleDigest, redacted: z.boolean() }).strict(),
+    z.object({ status: z.literal('unavailable'), error: z.string() }).strict(),
+  ]),
+  stages: z.array(roleInstructionPreviewStageSchema),
+}).strict();
+export type RoleInstructionPreview = z.infer<typeof roleInstructionPreviewSchema>;
+
 export interface ResolvedRoleInstructions {
   readonly role: AgentRole; readonly document: Readonly<RoleInstructionDocument>; readonly effectiveText: string;
   readonly catalogVersion: number; readonly source: 'defaults' | 'repository'; readonly fileDigest: string | null;
@@ -140,6 +159,7 @@ export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('settings.update'), settings: applicationSettingsPatchSchema }),
   z.object({ type: z.literal('events.list'), afterSequence: z.number().int().nonnegative() }),
   z.object({ type: z.literal('project.add'), path: text, name: z.string().trim().min(1).max(120) }),
+  z.object({ type: z.literal('project.roles.preview'), projectId: id, role: roleSchema }).strict(),
   z.object({ type: z.literal('project.roles.get'), projectId: id, role: roleSchema }).strict(),
   z.object({ type: z.literal('project.roles.save'), projectId: id, role: roleSchema, expectedDigest: roleDigest.nullable(), document: roleInstructionDocumentSchema }).strict(),
   z.object({ type: z.literal('project.roles.restore'), projectId: id, role: roleSchema, expectedDigest: roleDigest.nullable() }).strict(),

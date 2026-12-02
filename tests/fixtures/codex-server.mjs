@@ -61,6 +61,7 @@ const complete = () => {
 const lines = createInterface({ input: process.stdin });
 lines.on('line', line => {
   const frame = JSON.parse(line);
+  if ((mode === 'role-custom' || mode === 'role-empty') && process.argv[4] && ['thread/start', 'turn/start'].includes(frame.method)) appendFileSync(process.argv[4], JSON.stringify(frame) + '\n');
   if (healthOnly) {
     trace({ method: frame.method });
     assert.ok(!['thread/start', 'turn/start'].includes(frame.method), 'Health must never start inference');

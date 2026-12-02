@@ -13,6 +13,7 @@ import type { PlannerAdapter, PlannerInput } from '../apps/factory-service/src/a
 import { removeScopeDesignSchema } from './helpers/migrations.js';
 import { setup, finalCommand } from './helpers/build.js';
 
+import { planningContract } from '../apps/factory-service/src/agents/stage-instructions.js';
 import { assessment, proposal } from './scope-design-fixtures.js';
 
 const returned = (): DesignResult => ({ outcome: 'return_to_planning', summary: 'Need a product decision', findings: ['Clarify whether the greeting policy is public.'], options: [], comparison: '', recommendedOptionId: null });
@@ -53,6 +54,9 @@ for (const complexity of [0, 1, 2]) for (const risk of [0, 1, 2]) test(`scope/de
   assert.equal(design.options.length, complexity === 2 ? 2 : 1);
   assert.equal(snapshot.plans.length, 0); assert.equal(snapshot.workspaces.length, 0);
   assert.deepEqual(h.inputs.map(item => [item.stage, item.input.model]), [['plan', 'scope-model'], ['design', 'design-model']]);
+  assert.equal(h.inputs[0].input.stageContract, planningContract('scope'));
+  assert.equal(h.inputs[1].input.stageContract, planningContract('design', complexity, risk));
+  assert.ok(h.inputs[1].input.prompt.startsWith(planningContract('design', complexity, risk)));
   assert.match(h.inputs[0].input.prompt, /Do NOT design architecture/);
   assert.match(h.inputs[1].input.prompt, new RegExp(`risk ${risk}`));
   const scopeRun = snapshot.runs.find(item => item.stage === 'plan')!, designRun = snapshot.runs.find(item => item.stage === 'design')!;
