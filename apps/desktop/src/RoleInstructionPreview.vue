@@ -43,7 +43,7 @@ defineEmits<{ refresh: [] }>();
         <h5>Stage preamble and task evidence template</h5>
         <pre>{{ stage.taskEvidence }}</pre>
         <h5>Tool and output requirements</h5>
-        <p>Approval policy: never. No network access. Implementation and repair use the approved writable worktree; other stages use a read-only snapshot. Only supplied application tools are available.</p>
+        <p>Agent approval policy: never. The agent sandbox has no network access. Implementation and repair use the approved writable worktree; other stages use a read-only snapshot. Only supplied application tools are available. Dependency tools retain their explicit human approval process, including approved npm downloads.</p>
         <details v-for="tool in stage.tools" :key="tool.name">
           <summary>{{ tool.name }} — {{ tool.availability }}</summary>
           <p>{{ tool.description }}</p><pre>{{ tool.definition }}</pre>

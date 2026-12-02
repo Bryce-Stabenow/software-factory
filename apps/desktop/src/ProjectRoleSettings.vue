@@ -61,6 +61,7 @@ async function confirm() {
     </template>
     <UAlert v-if="editor.error" color="error" title="Draft retained" :description="editor.error" />
     <p v-if="editor.notice" role="status">{{ editor.notice }}</p>
+    <p v-if="editor.dirty" role="status">Unsaved behavioral draft. The instruction preview excludes these edits until they are saved.</p>
     <div class="action-row">
       <UButton color="neutral" variant="ghost" :disabled="editor.busy" @click="editor.dirty ? confirmation = 'reload' : editor.load()">Reload / discard draft</UButton>
       <UButton color="neutral" variant="outline" :disabled="editor.busy || !editor.state?.canRestore" @click="confirmation = 'restore'">Restore defaults…</UButton>

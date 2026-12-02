@@ -61,6 +61,7 @@ test('settings uses a native disclosure and labeled field help with visible keyb
   const { descriptor, errors } = parse(source); assert.deepEqual(errors, []);
   assert.doesNotThrow(() => compileScript(descriptor, { id: 'role-settings-view-test', inlineTemplate: true }));
   assert.match(source, /Agent behavior customization/);
+  assert.match(source, /v-if="editor.dirty" role="status">Unsaved behavioral draft/);
   assert.match(source, /Edits replace only the editable General defaults/);
   assert.match(source, /not the full agent prompt/);
   assert.match(source, /These fields supplement built-in role\/stage instructions, tools, output requirements and task context/);
